@@ -10,7 +10,49 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### English
 
+- Added mouse-wheel volume control over the menu bar media island and a floating
+  playback control card below Dock hover previews (`dockMediaControls`).
+- Redesigned Muelle's Start menu (`startMenuCustom`, Windows key hook, category
+  cards & popup widget, custom categories, customizable right-click context
+  menu, scrollable/limited Pinned section), Notification/Calendar/Focus center
+  (`menuBarNotificationCenter`), Control Center (`menuBarControlCenter`),
+  Alt+Tab switcher (`altTabCustom`), Win+Tab Task View (`winTabCustom` with
+  virtual desktop switching and moving windows across desktops), and wireless
+  accessory popup widget (`accessoryWidgetOnClick`).
+- Added live per-surface configuration files under `AppData\Muelle\configs\`
+  (`dock.json`, `menubar.json`, `calendar.json`, `start.json`,
+  `control_center.json`, `alt_tab.json`, `win_tab.json`, `accessories.json`),
+  Turkish (`tr`) localization, custom hiding background color & opacity options,
+  and dynamic Menu Bar top-clearance (`menuBarKeepWindowsBelow`) that moves
+  windows down only while the bar is visible and restores full-screen when
+  hidden.
+- Fixed Dock icon deduplication for `AppsFolder`/`.lnk` pins, Win+Tab/Alt+Tab
+  keyboard foreground activation and icon resolution, Wi-Fi/Bluetooth hardware
+  tile availability detection, and native pointer/text cursors (`IDC_HAND` /
+  `IDC_IBEAM`) across all Muelle surfaces.
+
 ### Español
+
+- Añadido control de volumen con la rueda del ratón en la isla multimedia de la
+  barra superior y controles de reproducción flotantes bajo las vistas previas
+  del Dock (`dockMediaControls`).
+- Rediseñados el menú Inicio de Muelle (`startMenuCustom` con tecla Windows,
+  categorías y widget emergente, categorías personalizadas, menú contextual
+  configurable y fila Fijados desplazable/limitada), el centro de
+  Notificaciones/Calendario/Enfoque (`menuBarNotificationCenter`), el Centro de
+  Control (`menuBarControlCenter`), Alt+Tab (`altTabCustom`), Vista de tareas
+  Win+Tab (`winTabCustom` con cambio de escritorios virtuales y traslado de
+  ventanas) y el widget emergente de accesorios inalámbricos
+  (`accessoryWidgetOnClick`).
+- Añadidos archivos de configuración en vivo en `AppData\Muelle\configs\`,
+  traducción al turco (`tr`), color y opacidad personalizados para ocultamiento
+  Automático/Inteligente y reserva dinámica superior (`menuBarKeepWindowsBelow`)
+  que baja las ventanas solo mientras la barra está abierta y las devuelve a
+  pantalla completa al ocultarse.
+- Corregida la deduplicación de iconos anclados con alias `AppsFolder`/`.lnk`,
+  activación por teclado e iconos en Alt+Tab/Win+Tab, detección de hardware
+  Wi-Fi/Bluetooth en Centro de Control y cursores nativos (`IDC_HAND`/`IDC_IBEAM`)
+  en todas las superficies.
 
 ## [0.1.31]
 

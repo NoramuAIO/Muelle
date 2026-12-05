@@ -22,7 +22,7 @@ for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   });
   compiled.set(filename, runInThisContext(`(function(require,module,exports){${code}\n})`, { filename }));
 }
-const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru"].map((language) => [
+const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru", "tr"].map((language) => [
   language, JSON.parse(readFileSync(path.join(source, "i18n", `${language}.json`), "utf8")),
 ]));
 const base = {
@@ -42,15 +42,137 @@ function* elements(node) {
   else if (React.isValidElement(node)) { yield node; yield* elements(node.props.children); }
 }
 
+const baseDetailed = {
+  dock: {
+    weatherHoverScale: 1.08,
+    weatherHoverMs: 150,
+    cornerRadiusPx: 18,
+    glassOpacity: 1,
+    magnificationRangePx: 210,
+    iconGapMultiplier: 1,
+    mediaCardWidthPx: 292,
+    mediaCardHeightPx: 86,
+    mediaCardRadiusPx: 18,
+    showSeparators: true,
+    hidingBackground: null,
+    hidingOpacity: null,
+  },
+  menubar: {
+    heightPx: 28,
+    fontSizePx: 12.5,
+    itemGapPx: 10,
+    volumeWheelStepPercent: 4,
+    replaceQuickSettings: true,
+    clockOpensNotificationCenter: true,
+    accessoryClickOpensWidget: true,
+    keepWindowsBelow: true,
+    hidingBackground: null,
+    hidingOpacity: null,
+  },
+  calendar: {
+    widthPx: 344,
+    cornerRadiusPx: 18,
+    maxNotifications: 12,
+    focusDefaultMinutes: 25,
+    focusStepMinutes: 5,
+    showNotifications: true,
+    showCalendar: true,
+    showFocus: true,
+    weekStart: "monday",
+  },
+  start: {
+    enablePins: true,
+    pinnedApps: null,
+    pinnedScroll: true,
+    pinnedMax: 0,
+    panelWidthScale: 1,
+    panelMaxHeightRatio: 0.78,
+    cornerRadiusPx: 22,
+    columns: 0,
+    categoryShowAll: false,
+    categoryItemLimit: 6,
+    customCategories: [],
+    categoryWidgetWidthPx: 520,
+    categoryWidgetColumns: 4,
+    showSearch: true,
+    showFooter: true,
+    contextMenu: {
+      open: true,
+      runAsAdmin: true,
+      pinToStart: true,
+      pinToDock: true,
+      createDesktopShortcut: true,
+      uninstall: true,
+    },
+  },
+  controlCenter: {
+    enabled: true,
+    appearance: null,
+    widthPx: 356,
+    cornerRadiusPx: 18,
+    showMediaCard: true,
+    showVolumeSlider: true,
+    showSoundOutput: true,
+    showAccessibility: true,
+    showProject: true,
+    showWifi: true,
+    showBluetooth: true,
+    showNightLight: true,
+    showEnergySaver: true,
+    showLiveCaptions: true,
+    showNearbySharing: true,
+  },
+  altTab: {
+    customEnabled: true,
+    appearance: null,
+    showThumbnails: true,
+    showAppIcons: true,
+    showWindowTitles: true,
+    maxColumns: 5,
+    cardWidthPx: 196,
+    cardHeightPx: 146,
+    cornerRadiusPx: 22,
+    showCloseButton: true,
+  },
+  winTab: {
+    customEnabled: true,
+    appearance: null,
+    showDesktops: true,
+    showThumbnails: true,
+    showAppIcons: true,
+    showWindowTitles: true,
+    showSearch: true,
+    maxColumns: 4,
+    cardWidthPx: 224,
+    cardHeightPx: 164,
+    cornerRadiusPx: 24,
+    showCloseButton: true,
+  },
+  accessories: {
+    openWidgetOnClick: true,
+    appearance: null,
+    widthPx: 280,
+    cornerRadiusPx: 18,
+    showDeviceLogo: true,
+    showDeviceName: true,
+    showBatteryBar: true,
+    showBatteryPercent: true,
+    lowBatteryThreshold: 20,
+  },
+};
+
 function fixture(section = "menubar", config = {}, save = async () => {}, galleryNative = {}) {
   const states = [], refs = [], effects = [], timers = new Map(), calls = [], listeners = new Map(), nativeEvents = new Map();
   let settingsTarget = galleryNative.settingsTarget ?? null;
   let stateIndex = 0, refIndex = 0, nextTimer = 0, now = 0, close;
   const loaded = { ...base, ...config };
+  const detailedLoaded = structuredClone(galleryNative.detailed ?? baseDetailed);
   const gallery = section === "gallery";
   const weather = section === "weather";
   const weatherCalls = [];
   const wallpaperCalls = [], wallpaperPreviews = [], slideshowCalls = [], clockPicks = [], mascotPreviews = [];
+  const detailedCalls = [];
+  let openedConfigsFolder = 0;
   const browser = {
     addEventListener(event, callback) { assert.ok(!listeners.has(event)); listeners.set(event, callback); },
     removeEventListener(event) { listeners.delete(event); },
@@ -103,8 +225,17 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
           return galleryNative.setSlideshow?.(request, (value) => progress.onmessage(value)) ?? { ...request };
         }
         case "pick_clock_target": clockPicks.push({ ...args }); return galleryNative.clockTarget ?? null;
+        case "installed_apps": return galleryNative.installedApps ?? [];
         case "default_config": return { ...base, autoHide: false, smartHide: true };
         case "set_config": calls.push({ ...args.patch }); mascotPreviews.push(args.previewMascot ?? false); return save(args.patch);
+        case "get_detailed_configs": return structuredClone(detailedLoaded);
+        case "save_detailed_section": {
+          detailedCalls.push({ section: args.section, payload: structuredClone(args.payload) });
+          const camelKey = { dock: "dock", menubar: "menubar", calendar: "calendar", start: "start", control_center: "controlCenter", alt_tab: "altTab", win_tab: "winTab", accessories: "accessories" }[args.section];
+          if (camelKey) detailedLoaded[camelKey] = { ...detailedLoaded[camelKey], ...args.payload };
+          return structuredClone(detailedLoaded);
+        }
+        case "open_configs_folder": openedConfigsFolder++; return;
         default: throw new Error(`Unexpected native call: ${command}`);
       }
     } },
@@ -136,6 +267,7 @@ function fixture(section = "menubar", config = {}, save = async () => {}, galler
   function find(predicate) { const node = [...elements(render())].find(predicate); assert.ok(node); return node; }
   return {
     calls, timers, render, themes: nativeWindow.themes, wallpaperCalls, wallpaperPreviews, slideshowCalls, clockPicks, mascotPreviews, weatherCalls,
+    detailedCalls, get openedConfigsFolder() { return openedConfigsFolder; },
     external(patch) { Object.assign(loaded, patch); },
     async focus() { listeners.get("focus")?.(); await settle(); },
     async weatherTarget() { settingsTarget = "weather"; nativeEvents.get("settings-navigation")?.(); await settle(); },
@@ -463,10 +595,21 @@ test("retired Windows status-item overrides expose no controls and create no sav
     try {
       const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
       assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow,
+        texts[language].menuBarKeepWindowsBelow,
         texts[language].menuBarMusic, texts[language].aiUsage,
         texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
         texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
-        texts[language].islandHoverExpand]);
+        texts[language].islandHoverExpand,
+        texts[language].accessoryWidgetOnClick,
+        texts[language].accessoryWidgetThemeSame,
+        texts[language].menuBarNotificationCenter,
+        texts[language].notificationCenterNotifications,
+        texts[language].notificationCenterCalendar,
+        texts[language].notificationCenterFocus,
+        texts[language].notificationCenterThemeSame,
+        texts[language].menuBarControlCenter,
+        texts[language].controlCenterShowMedia,
+        texts[language].controlCenterThemeSame]);
       view.fire(32);
       await settle();
       assert.deepEqual(view.calls, []);
@@ -1250,5 +1393,439 @@ test("old automatic fixes without city names are resolved once and failures keep
     view.render();
     assert.equal(view.weatherCalls.length, 1);
     assert.equal(view.timers.size, 0);
+  } finally { unmount(); }
+});
+
+test("floating dock media controls default on and toggle in Dock settings", async () => {
+  assert.ok(texts.en.dockMediaControls);
+  const view = fixture("dock", { dockMediaControls: undefined });
+  const toggle = () => [...elements(view.body())].find((node) =>
+    node.props.label === texts.en.dockMediaControls && "checked" in node.props);
+  const unmount = await view.mount();
+  try {
+    assert.equal(toggle()?.props.checked, true);
+    view.change(texts.en.dockMediaControls, false);
+    view.fire(32);
+    await settle();
+    assert.equal(toggle()?.props.checked, false);
+    assert.deepEqual(view.calls, [{ dockMediaControls: false }]);
+  } finally { unmount(); }
+});
+
+test("notification and calendar center exposes section toggles, week start, and independent theme", async () => {
+  assert.ok(texts.en.menuBarNotificationCenter);
+  const view = fixture("menubar", {
+    appearance: "liquidGlass",
+    menuBarNotificationCenter: undefined,
+    notificationCenterShowFocus: undefined,
+    notificationCenterWeekStart: undefined,
+    notificationCenterAppearance: undefined,
+  });
+  const unmount = await view.mount();
+  try {
+    const focus = () => [...elements(view.body())].find((node) =>
+      node.props.label === texts.en.notificationCenterFocus && "checked" in node.props);
+    assert.equal(focus()?.props.checked, true);
+
+    view.change(texts.en.notificationCenterFocus, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { notificationCenterShowFocus: false });
+
+    view.change(texts.en.notificationCenterWeekStart, "sunday");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { notificationCenterWeekStart: "sunday" });
+
+    view.change(texts.en.notificationCenterThemeSame, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { notificationCenterAppearance: "liquidGlass" });
+
+    view.change(texts.en.notificationCenterTheme, "dark");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { notificationCenterAppearance: "dark" });
+
+    view.change(texts.en.notificationCenterThemeSame, true);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { notificationCenterAppearance: null });
+  } finally { unmount(); }
+});
+
+test("muelle start launcher exposes layout, size, section toggles, and independent theme in Dock settings", async () => {
+  assert.ok(texts.en.startMenuCustom);
+  const view = fixture("dock", {
+    appearance: "frosted",
+    startMenuCustom: undefined,
+    startMenuLayout: undefined,
+    startMenuSize: undefined,
+    startMenuShowFooter: undefined,
+    startMenuAppearance: undefined,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.startMenuLayout, "categories");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuLayout: "categories" });
+
+    view.change(texts.en.startMenuSize, "large");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuSize: "large" });
+
+    view.change(texts.en.startMenuShowFooter, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuShowFooter: false });
+
+    view.change(texts.en.startMenuThemeSame, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuAppearance: "frosted" });
+
+    view.change(texts.en.startMenuTheme, "dark");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuAppearance: "dark" });
+
+    view.change(texts.en.startMenuCustom, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuCustom: false });
+  } finally { unmount(); }
+});
+
+test("start category show-all toggle and per-category count bar save cleanly in Dock settings", async () => {
+  assert.ok(texts.en.startMenuCategoryShowAll);
+  assert.ok(texts.en.startMenuCategoryLimit);
+  const view = fixture("dock", {
+    startMenuCustom: true,
+    startMenuCategoryShowAll: false,
+    startMenuCategoryLimit: 6,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.startMenuCategoryLimit, 12);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuCategoryLimit: 12 });
+
+    view.change(texts.en.startMenuCategoryShowAll, true);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuCategoryShowAll: true });
+    const limitSubRow = [...elements(view.body())].find(
+      (node) => node.props?.label === texts.en.startMenuCategoryLimit && "open" in (node.props ?? {}),
+    );
+    assert.ok(limitSubRow);
+    assert.equal(limitSubRow.props.open, false);
+  } finally { unmount(); }
+});
+
+test("custom start categories can be created, populated with installed apps, and removed", async () => {
+  assert.ok(texts.en.startMenuCustomCategories);
+  assert.ok(texts.en.startMenuCustomCategoryAdd);
+  const view = fixture("dock", {
+    startMenuCustom: true,
+    startMenuCustomCategories: [],
+  }, undefined, {
+    installedApps: [
+      { id: "spotify.exe", name: "Spotify" },
+      { id: "code.exe", name: "Visual Studio Code" },
+    ],
+  });
+  const unmount = await view.mount();
+  try {
+    view.input(texts.en.startMenuCustomCategoryName, "Work Apps");
+    view.button(texts.en.startMenuCustomCategoryAdd);
+    view.fire(32);
+    await settle();
+    const created = view.calls.at(-1)?.startMenuCustomCategories;
+    assert.equal(created?.length, 1);
+    assert.equal(created[0].name, "Work Apps");
+    assert.deepEqual(created[0].apps, []);
+    assert.ok(created[0].id.length > 0);
+
+    view.button(texts.en.startMenuCustomCategoryEdit);
+    await settle();
+    const codeBox = [...elements(view.body())].find(
+      (node) => node.type === "input" && node.props.type === "checkbox" && node.props["aria-label"] === "Visual Studio Code",
+    );
+    assert.ok(codeBox, "installed app checkbox rendered lazily");
+    codeBox.props.onChange({ target: { checked: true } });
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1).startMenuCustomCategories[0].apps, ["code.exe"]);
+
+    view.button(texts.en.startMenuCustomCategoryDelete);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1).startMenuCustomCategories, []);
+  } finally { unmount(); }
+});
+
+test("start context menu item toggles and disabling pins save cleanly in Dock settings", async () => {
+  assert.ok(texts.en.startMenuContextMenu);
+  const view = fixture("dock", {
+    startMenuCustom: true,
+    startMenuShowPinned: true,
+    startMenuContextMenu: {
+      open: true,
+      runAsAdmin: true,
+      pinToStart: true,
+      pinToDock: true,
+      createDesktopShortcut: true,
+      uninstall: true,
+    },
+  });
+  const unmount = await view.mount();
+  try {
+    const runAsAdminBox = [...elements(view.body())].find(
+      (node) => node.type === "input" && node.props.type === "checkbox" && node.props["aria-label"] === texts.en.startMenuContextRunAsAdmin,
+    );
+    assert.ok(runAsAdminBox, "Run as administrator checkbox present");
+    runAsAdminBox.props.onChange({ target: { checked: false } });
+    view.fire(32);
+    await settle();
+    assert.equal(view.calls.at(-1).startMenuContextMenu.runAsAdmin, false);
+    assert.equal(view.calls.at(-1).startMenuContextMenu.open, true);
+
+    view.change(texts.en.startMenuShowPinned, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuShowPinned: false });
+  } finally { unmount(); }
+});
+
+test("Control Center and Accessory widget controls save cleanly in Menu bar settings", async () => {
+  assert.ok(texts.en.menuBarControlCenter);
+  assert.ok(texts.en.accessoryWidgetOnClick);
+  const view = fixture("menubar", {
+    menuBar: true,
+    accessoryBattery: true,
+    menuBarControlCenter: true,
+    controlCenterShowMedia: true,
+    controlCenterAppearance: null,
+    accessoryWidgetOnClick: true,
+    accessoryWidgetAppearance: null,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.controlCenterShowMedia, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { controlCenterShowMedia: false });
+
+    view.change(texts.en.controlCenterThemeSame, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { controlCenterAppearance: "auto" });
+
+    view.change(texts.en.controlCenterTheme, "liquidGlass");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { controlCenterAppearance: "liquidGlass" });
+
+    view.change(texts.en.accessoryWidgetOnClick, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { accessoryWidgetOnClick: false });
+
+    view.change(texts.en.accessoryWidgetThemeSame, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { accessoryWidgetAppearance: "auto" });
+
+    view.change(texts.en.accessoryWidgetTheme, "dark");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { accessoryWidgetAppearance: "dark" });
+  } finally { unmount(); }
+});
+
+test("custom Alt+Tab controls save cleanly in Windows settings", async () => {
+  assert.ok(texts.en.altTabCustom);
+  const view = fixture("windows", {
+    altTabCustom: true,
+    altTabShowThumbnails: true,
+    altTabShowTitles: true,
+    altTabMaxColumns: 5,
+    altTabAppearance: null,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.altTabShowTitles, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { altTabShowTitles: false });
+
+    view.change(texts.en.altTabMaxColumns, 6);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { altTabMaxColumns: 6 });
+
+    view.change(texts.en.altTabThemeSame, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { altTabAppearance: "auto" });
+
+    view.change(texts.en.altTabTheme, "frosted");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { altTabAppearance: "frosted" });
+  } finally { unmount(); }
+});
+
+test("live detailed configs auto-save immediately on edit and open configs folder in System settings", async () => {
+  assert.ok(texts.en.detailedConfigsTitle);
+  assert.ok(texts.en.openConfigsFolder);
+  const view = fixture("system", {});
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.configWeatherHoverScale, 1.15);
+    view.fire(32);
+    await settle();
+    assert.equal(view.detailedCalls.at(-1).section, "dock");
+    assert.equal(view.detailedCalls.at(-1).payload.weatherHoverScale, 1.15);
+
+    view.button(texts.en.configTabControlCenter);
+    view.change(texts.en.configControlCenterSoundOutput, false);
+    view.fire(32);
+    await settle();
+    assert.equal(view.detailedCalls.at(-1).section, "control_center");
+    assert.equal(view.detailedCalls.at(-1).payload.showSoundOutput, false);
+
+    const jsonBox = [...elements(view.body())].find(
+      (node) => node.type === "textarea" && node.props["aria-label"] === texts.en.configJsonEditor,
+    );
+    assert.ok(jsonBox, "live JSON textarea exists without Save button");
+    jsonBox.props.onChange({
+      target: { value: JSON.stringify({ ...baseDetailed.controlCenter, showSoundOutput: false, widthPx: 380 }, null, 2) },
+    });
+    view.fire(32);
+    await settle();
+    assert.equal(view.detailedCalls.at(-1).section, "control_center");
+    assert.equal(view.detailedCalls.at(-1).payload.widthPx, 380);
+
+    view.button(texts.en.openConfigsFolder);
+    await settle();
+    assert.equal(view.openedConfigsFolder, 1);
+
+    view.button(texts.en.configTabWinTab);
+    view.change(texts.en.configWinTabCardWidth, 260);
+    view.fire(32);
+    await settle();
+    assert.equal(view.detailedCalls.at(-1).section, "win_tab");
+    assert.equal(view.detailedCalls.at(-1).payload.cardWidthPx, 260);
+  } finally { unmount(); }
+});
+
+test("custom Win+Tab Task View controls save cleanly in Windows settings", async () => {
+  assert.ok(texts.en.winTabCustom);
+  const view = fixture("windows", {
+    winTabCustom: true,
+    winTabShowDesktops: true,
+    winTabShowThumbnails: true,
+    winTabAppearance: null,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.winTabShowDesktops, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { winTabShowDesktops: false });
+
+    view.change(texts.en.winTabShowThumbnails, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { winTabShowThumbnails: false });
+
+    view.change(texts.en.winTabThemeSame, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { winTabAppearance: "auto" });
+
+    view.change(texts.en.winTabTheme, "clear");
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { winTabAppearance: "clear" });
+  } finally { unmount(); }
+});
+
+test("dock and menu bar hiding color, opacity, and keep-windows-below save cleanly when hiding is active", async () => {
+  const dockView = fixture("dock", { autoHide: false, smartHide: true });
+  const unmountDock = await dockView.mount();
+  try {
+    dockView.input(texts.en.hidingBackground, "#223344");
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockHidingBackground: "#223344" });
+
+    dockView.change(texts.en.hidingOpacity, 65);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockHidingOpacity: 65 });
+
+    dockView.button(texts.en.hidingBackgroundReset);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockHidingBackground: null });
+  } finally { unmountDock(); }
+
+  const barView = fixture("menubar", {
+    menuBar: true,
+    menuBarAutoHide: true,
+    menuBarSmartHide: false,
+    menuBarKeepWindowsBelow: true,
+  });
+  const unmountBar = await barView.mount();
+  try {
+    barView.change(texts.en.menuBarKeepWindowsBelow, false);
+    barView.fire(32);
+    await settle();
+    assert.deepEqual(barView.calls.at(-1), { menuBarKeepWindowsBelow: false });
+
+    barView.input(texts.en.hidingBackground, "#101820");
+    barView.fire(32);
+    await settle();
+    assert.deepEqual(barView.calls.at(-1), { menuBarHidingBackground: "#101820" });
+
+    barView.change(texts.en.hidingOpacity, 70);
+    barView.fire(32);
+    await settle();
+    assert.deepEqual(barView.calls.at(-1), { menuBarHidingOpacity: 70 });
+  } finally { unmountBar(); }
+});
+
+test("start pinned scroll and max pinned count controls save cleanly and fold when pins are disabled", async () => {
+  const view = fixture("dock", {
+    startMenuCustom: true,
+    startMenuShowPinned: true,
+    startMenuPinnedScroll: true,
+    startMenuPinnedMax: 0,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.startMenuPinnedScroll, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuPinnedScroll: false });
+
+    view.change(texts.en.startMenuPinnedMax, 14);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuPinnedMax: 14 });
+
+    view.change(texts.en.startMenuShowPinned, false);
+    view.fire(32);
+    await settle();
+    const maxRow = [...elements(view.body())].find(
+      (node) => node.props?.label === texts.en.startMenuPinnedMax && "open" in (node.props ?? {}),
+    );
+    assert.ok(maxRow);
+    assert.equal(maxRow.props.open, false);
   } finally { unmount(); }
 });

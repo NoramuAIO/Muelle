@@ -10,7 +10,8 @@ export type Language =
   | "ar"
   | "bn"
   | "pt"
-  | "ru";
+  | "ru"
+  | "tr";
 export type IslandStyle = "notch" | "bubble";
 export type GenieSpeed = "normal" | "fast" | "faster";
 export type MascotCharacter =
@@ -26,6 +27,154 @@ export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
 export type DockHidingMode = "visible" | "automatic" | "intelligent";
+export type WeekStart = "monday" | "sunday";
+export type StartMenuLayout = "grid" | "categories";
+export type StartMenuSize = "compact" | "normal" | "large";
+export interface CustomStartCategory {
+  id: string;
+  name: string;
+  apps: string[];
+}
+export interface StartContextMenuConfig {
+  open: boolean;
+  runAsAdmin: boolean;
+  pinToStart: boolean;
+  pinToDock: boolean;
+  createDesktopShortcut: boolean;
+  uninstall: boolean;
+}
+export type DetailedConfigSection =
+  | "dock"
+  | "menubar"
+  | "calendar"
+  | "start"
+  | "control_center"
+  | "alt_tab"
+  | "win_tab"
+  | "accessories";
+export interface DockDetailedConfig {
+  weatherHoverScale: number;
+  weatherHoverMs: number;
+  cornerRadiusPx: number;
+  glassOpacity: number;
+  magnificationRangePx: number;
+  iconGapMultiplier: number;
+  mediaCardWidthPx: number;
+  mediaCardHeightPx: number;
+  mediaCardRadiusPx: number;
+  showSeparators: boolean;
+  hidingBackground: string | null;
+  hidingOpacity: number | null;
+}
+export interface MenuBarDetailedConfig {
+  heightPx: number;
+  fontSizePx: number;
+  itemGapPx: number;
+  volumeWheelStepPercent: number;
+  replaceQuickSettings: boolean;
+  clockOpensNotificationCenter: boolean;
+  accessoryClickOpensWidget: boolean;
+  keepWindowsBelow: boolean;
+  hidingBackground: string | null;
+  hidingOpacity: number | null;
+}
+export interface CalendarDetailedConfig {
+  widthPx: number;
+  cornerRadiusPx: number;
+  maxNotifications: number;
+  focusDefaultMinutes: number;
+  focusStepMinutes: number;
+  showNotifications: boolean;
+  showCalendar: boolean;
+  showFocus: boolean;
+  weekStart: WeekStart;
+}
+export interface StartDetailedConfig {
+  enablePins: boolean;
+  pinnedApps: string[] | null;
+  pinnedScroll: boolean;
+  pinnedMax: number;
+  panelWidthScale: number;
+  panelMaxHeightRatio: number;
+  cornerRadiusPx: number;
+  columns: number;
+  categoryShowAll: boolean;
+  categoryItemLimit: number;
+  customCategories: CustomStartCategory[];
+  categoryWidgetWidthPx: number;
+  categoryWidgetColumns: number;
+  showSearch: boolean;
+  showFooter: boolean;
+  contextMenu: StartContextMenuConfig;
+}
+export interface ControlCenterDetailedConfig {
+  enabled: boolean;
+  appearance: Appearance | null;
+  widthPx: number;
+  cornerRadiusPx: number;
+  showMediaCard: boolean;
+  showVolumeSlider: boolean;
+  showSoundOutput: boolean;
+  showAccessibility: boolean;
+  showProject: boolean;
+  showWifi: boolean;
+  showBluetooth: boolean;
+  showNightLight: boolean;
+  showEnergySaver: boolean;
+  showLiveCaptions: boolean;
+  showNearbySharing: boolean;
+}
+export interface AltTabDetailedConfig {
+  customEnabled: boolean;
+  appearance: Appearance | null;
+  showThumbnails: boolean;
+  showAppIcons: boolean;
+  showWindowTitles: boolean;
+  maxColumns: number;
+  cardWidthPx: number;
+  cardHeightPx: number;
+  cornerRadiusPx: number;
+  showCloseButton: boolean;
+}
+export interface WinTabDetailedConfig {
+  customEnabled: boolean;
+  appearance: Appearance | null;
+  showDesktops: boolean;
+  showThumbnails: boolean;
+  showAppIcons: boolean;
+  showWindowTitles: boolean;
+  showSearch: boolean;
+  maxColumns: number;
+  cardWidthPx: number;
+  cardHeightPx: number;
+  cornerRadiusPx: number;
+  showCloseButton: boolean;
+}
+export interface AccessoryWidgetDetailedConfig {
+  openWidgetOnClick: boolean;
+  appearance: Appearance | null;
+  widthPx: number;
+  cornerRadiusPx: number;
+  showDeviceLogo: boolean;
+  showDeviceName: boolean;
+  showBatteryBar: boolean;
+  showBatteryPercent: boolean;
+  lowBatteryThreshold: number;
+}
+export interface DetailedConfigs {
+  dock: DockDetailedConfig;
+  menubar: MenuBarDetailedConfig;
+  calendar: CalendarDetailedConfig;
+  start: StartDetailedConfig;
+  controlCenter: ControlCenterDetailedConfig;
+  altTab: AltTabDetailedConfig;
+  winTab: WinTabDetailedConfig;
+  accessories: AccessoryWidgetDetailedConfig;
+}
+export interface InstalledApp {
+  id: string;
+  name: string;
+}
 /** `auto` follows Windows' light or dark mode. */
 export type Appearance =
   | "auto"
@@ -70,6 +219,13 @@ export interface Config {
   showMinimized: boolean;
   showOtherWorkspaces: boolean;
   jumpLists: boolean;
+  /** Floating playback pill below dock hover previews for active media apps. */
+  dockMediaControls?: boolean;
+  dockHidingBackground?: string | null;
+  dockHidingOpacity?: number | null;
+  menuBarKeepWindowsBelow?: boolean;
+  menuBarHidingBackground?: string | null;
+  menuBarHidingOpacity?: number | null;
   menuBar: boolean;
   menuBarAutoHide: boolean;
   menuBarSmartHide?: boolean;
@@ -80,6 +236,42 @@ export interface Config {
   menuBarIslandHoverExpand?: boolean;
   /** A bell at the right end of the menu bar that opens the notification center. */
   menuBarNotifications: boolean;
+  /** Muelle's redesigned Notification, Calendar & Focus Center flyout. */
+  menuBarNotificationCenter?: boolean;
+  notificationCenterShowNotifications?: boolean;
+  notificationCenterShowCalendar?: boolean;
+  notificationCenterShowFocus?: boolean;
+  notificationCenterWeekStart?: WeekStart;
+  notificationCenterAppearance?: Appearance | null;
+  /** Muelle's redesigned Start launcher and its layout/appearance options. */
+  startMenuCustom?: boolean;
+  startMenuLayout?: StartMenuLayout;
+  startMenuSize?: StartMenuSize;
+  startMenuShowSearch?: boolean;
+  startMenuShowPinned?: boolean;
+  startMenuPinnedScroll?: boolean;
+  startMenuPinnedMax?: number;
+  startMenuPinned?: string[] | null;
+  startMenuContextMenu?: StartContextMenuConfig;
+  startMenuShowFooter?: boolean;
+  startMenuCategoryShowAll?: boolean;
+  startMenuCategoryLimit?: number;
+  startMenuCustomCategories?: CustomStartCategory[];
+  startMenuAppearance?: Appearance | null;
+  menuBarControlCenter?: boolean;
+  controlCenterShowMedia?: boolean;
+  controlCenterAppearance?: Appearance | null;
+  altTabCustom?: boolean;
+  altTabShowThumbnails?: boolean;
+  altTabShowTitles?: boolean;
+  altTabMaxColumns?: number;
+  altTabAppearance?: Appearance | null;
+  winTabCustom?: boolean;
+  winTabShowDesktops?: boolean;
+  winTabShowThumbnails?: boolean;
+  winTabAppearance?: Appearance | null;
+  accessoryWidgetOnClick?: boolean;
+  accessoryWidgetAppearance?: Appearance | null;
   /** What the clock opens (an app, shortcut or URI); null for the notification center. */
   menuBarClockTarget: string | null;
   accessoryBattery: boolean;
@@ -111,9 +303,13 @@ export interface Config {
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
+export const START_CATEGORY_LIMIT = { min: 3, max: 24 } as const;
+export const START_PINNED_MAX = { min: 0, max: 42 } as const;
+export const ALT_TAB_COLUMNS = { min: 2, max: 8 } as const;
 export const MAX_MAGNIFIED_SIZE = 160;
 
 export const loadConfig = () => invoke<Config>("get_config");
+export const loadInstalledApps = () => invoke<InstalledApp[]>("installed_apps");
 /** A `.catch` handler for failures the window recovers from on its own:
  * nothing is shown, but the error is written to muelle.log. */
 export const logError = (context: string) => (error: unknown) => {
@@ -124,6 +320,13 @@ export const takeSettingsTarget = () =>
 export const defaultConfig = () => invoke<Config>("default_config");
 export const saveConfig = (patch: Partial<Config>, previewMascot = false) =>
   invoke<Config>("set_config", { patch, previewMascot });
+export const loadDetailedConfigs = () =>
+  invoke<DetailedConfigs>("get_detailed_configs");
+export const saveDetailedSection = (
+  section: DetailedConfigSection,
+  payload: Record<string, unknown>,
+) => invoke<DetailedConfigs>("save_detailed_section", { section, payload });
+export const openConfigsFolder = () => invoke<void>("open_configs_folder");
 export const getAutostart = () => invoke<boolean>("get_autostart");
 /** Current Windows values for display only; never merge these into Config. */
 export interface WindowsPreferences {

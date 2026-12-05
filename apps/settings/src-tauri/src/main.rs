@@ -15,7 +15,14 @@ mod weather_locality;
 
 use std::{env, io, path::PathBuf, process::Command, sync::Mutex, time::Duration};
 
-use muelle_config::Config;
+use muelle_config::{
+    Config, DetailedConfigs,
+    detailed::{
+        AccessoryWidgetDetailedConfig, AltTabDetailedConfig, CalendarDetailedConfig,
+        ControlCenterDetailedConfig, DockDetailedConfig, MenuBarDetailedConfig,
+        StartDetailedConfig, WinTabDetailedConfig,
+    },
+};
 use muelle_shell::{autostart, dock_link, launcher};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
@@ -52,6 +59,112 @@ fn log_frontend_error(context: String, message: String) {
     ));
 }
 
+#[tauri::command]
+async fn get_detailed_configs() -> Result<DetailedConfigs, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let config = get_config();
+        let dir = muelle_config::default_configs_dir();
+        Ok(DetailedConfigs::load_or_init_dir(
+            &dir,
+            &DetailedConfigs::default(),
+            &config,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn save_detailed_section(
+    section: String,
+    payload: serde_json::Value,
+) -> Result<DetailedConfigs, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut config = get_config();
+        let dir = muelle_config::default_configs_dir();
+        let previous =
+            DetailedConfigs::load_or_init_dir(&dir, &DetailedConfigs::default(), &config);
+        let mut next = previous.clone();
+        let parse_err = |error: serde_json::Error| format!("{section}: {error}");
+        match section.as_str() {
+            "dock" => {
+                next.dock = serde_json::from_value::<DockDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            "menubar" => {
+                next.menubar = serde_json::from_value::<MenuBarDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            "calendar" => {
+                next.calendar = serde_json::from_value::<CalendarDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            "start" => {
+                next.start = serde_json::from_value::<StartDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            "control_center" => {
+                next.control_center =
+                    serde_json::from_value::<ControlCenterDetailedConfig>(payload)
+                        .map_err(parse_err)?
+                        .sanitized();
+            }
+            "alt_tab" => {
+                next.alt_tab = serde_json::from_value::<AltTabDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            "win_tab" => {
+                next.win_tab = serde_json::from_value::<WinTabDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            "accessories" => {
+                next.accessories = serde_json::from_value::<AccessoryWidgetDetailedConfig>(payload)
+                    .map_err(parse_err)?
+                    .sanitized();
+            }
+            _ => return Err(format!("Unknown config section: {section}")),
+        }
+
+        if next.apply_diff_to_config(&previous, &mut config) {
+            if let serde_json::Value::Object(patch) =
+                serde_json::to_value(&config).map_err(|error| error.to_string())?
+            {
+                let saved =
+                    muelle_config::update_preferences(&muelle_config::default_path(), patch)
+                        .map_err(|error| error.to_string())?;
+                next.sync_from_config(&saved);
+            }
+            next.save_all_to_dir(&dir)
+                .map_err(|error| error.to_string())?;
+        } else {
+            muelle_config::save_section(&dir, &section, &next)
+                .map_err(|error| error.to_string())?;
+        }
+        dock_link::notify_config_changed_with_preview(false);
+        Ok(next)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn open_configs_folder() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let config = get_config();
+        let dir = muelle_config::default_configs_dir();
+        let _ = DetailedConfigs::load_or_init_dir(&dir, &DetailedConfigs::default(), &config);
+        launcher::open(&dir.to_string_lossy()).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// The defaults live in `muelle-config`; the window asks for them to reset.
 #[tauri::command]
 fn default_config() -> Config {
@@ -71,6 +184,13 @@ async fn set_config(
                 muelle_shell::log::line(&format!("guardar ajustes: {error}"));
                 error.to_string()
             })?;
+        let configs_dir = muelle_config::default_configs_dir();
+        let mut detailed =
+            DetailedConfigs::load_or_init_dir(&configs_dir, &DetailedConfigs::default(), &config);
+        detailed.sync_from_config(&config);
+        if let Err(error) = detailed.save_all_to_dir(&configs_dir) {
+            muelle_shell::log::line(&format!("sincronizar configs detallados: {error}"));
+        }
         dock_link::notify_config_changed_with_preview(preview_mascot);
         Ok(config)
     })
@@ -94,6 +214,29 @@ struct DisplayChoice {
     width: i32,
     height: i32,
     primary: bool,
+}
+
+#[derive(Serialize)]
+struct InstalledApp {
+    id: String,
+    name: String,
+}
+
+/// Installed Windows applications (Start Menu / AppsFolder) so Settings can let
+/// the user assign programs to custom Start categories without blocking the UI.
+#[tauri::command]
+async fn installed_apps() -> Result<Vec<InstalledApp>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        muelle_shell::apps::enumerate_installed_apps()
+            .into_iter()
+            .map(|app| InstalledApp {
+                id: app.id,
+                name: app.name,
+            })
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -423,12 +566,16 @@ fn main() {
             navigation::settings_target,
             default_config,
             set_config,
+            get_detailed_configs,
+            save_detailed_section,
+            open_configs_folder,
             get_autostart,
             set_autostart,
             windows_preferences,
             open_animation_settings,
             pick_folder,
             pick_clock_target,
+            installed_apps,
             check_update,
             install_update,
             open_release_notes,

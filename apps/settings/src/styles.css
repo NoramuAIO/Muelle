@@ -842,3 +842,128 @@ input:focus-visible {
 .weather-city-results { list-style: none; margin: 8px 0 0; padding: 0; width: 100%; }
 .weather-city-results button { width: 100%; text-align: start; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 8px; padding: 9px 10px; }
 .weather-city-results button:hover, .weather-city-results button[aria-pressed="true"] { background: var(--hover); }
+
+.category-manager { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.category-create { display: flex; gap: 8px; width: 100%; }
+.category-create input,
+.category-app-search {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--hover);
+  color: inherit;
+  font: inherit;
+}
+.category-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--hover);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.category-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.category-card-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.category-card-meta strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.category-card-meta span { font-size: 12px; color: var(--text-dim); flex-shrink: 0; }
+.category-card-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.category-app-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 4px 10px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+.category-app-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  min-width: 0;
+}
+.category-app-item:hover { background: var(--card); }
+.category-app-item input { margin: 0; accent-color: var(--accent); flex-shrink: 0; }
+.category-app-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+
+.context-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 12px;
+  width: 100%;
+}
+
+.config-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+.config-tab {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: var(--hover);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.config-tab[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.config-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.config-json {
+  width: 100%;
+  min-height: 190px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--hover);
+  color: inherit;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.config-json-error {
+  margin: 0;
+  font-size: 12px;
+  color: #f87171;
+}
+
+.color-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.color-swatch {
+  width: 30px;
+  height: 24px;
+  padding: 1px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--hover);
+  cursor: pointer;
+}
+
+.color-hex {
+  min-width: 64px;
+  font-size: 12px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  color: var(--text-dim);
+}

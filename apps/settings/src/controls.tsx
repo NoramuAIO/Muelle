@@ -87,13 +87,14 @@ interface SliderProps {
   value: number;
   min: number;
   max: number;
+  step?: number;
   label: string;
   unit?: string;
   disabled?: boolean;
   onChange: (value: number) => void;
 }
 
-export function Slider({ value, min, max, label, unit = "px", disabled, onChange }: SliderProps) {
+export function Slider({ value, min, max, step, label, unit = "px", disabled, onChange }: SliderProps) {
   const filled = ((value - min) / (max - min)) * 100;
   return (
     <div className="slider">
@@ -102,6 +103,7 @@ export function Slider({ value, min, max, label, unit = "px", disabled, onChange
         aria-label={label}
         min={min}
         max={max}
+        step={step}
         value={value}
         aria-valuetext={`${value} ${unit}`}
         disabled={disabled}
