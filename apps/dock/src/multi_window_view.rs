@@ -23,7 +23,7 @@ use windows::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HWND_TOPMOST,
-                IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE,
+                IDC_HAND, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE,
                 SWP_SHOWWINDOW, SetTimer, SetWindowPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
                 WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
                 WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -38,6 +38,7 @@ use windows_numerics::{Vector2, Vector3};
 use crate::{
     app,
     gfx::{Gfx, Ink},
+    media,
     scene::Theme,
     strings::text,
     thumbnails::Thumbnails,
@@ -53,6 +54,30 @@ const CAPTION_HEIGHT: f32 = 30.0;
 const CAPTION_INSET: f32 = 8.0;
 const PREVIEW_INSET: f32 = 4.0;
 const CLOSE_BUTTON_GAP: f32 = 4.0;
+const MEDIA_GAP: f32 = 8.0;
+const MEDIA_HEIGHT: f32 = 54.0;
+const MEDIA_MIN_WIDTH: f32 = 248.0;
+const MEDIA_MAX_WIDTH: f32 = 340.0;
+const MEDIA_SOLO_WIDTH: f32 = 268.0;
+const MEDIA_BTN_SIZE: f32 = 32.0;
+const MEDIA_BTN_GAP: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct MediaCardStyle {
+    pub width_px: f32,
+    pub height_px: f32,
+    pub radius_px: f32,
+}
+
+impl Default for MediaCardStyle {
+    fn default() -> Self {
+        Self {
+            width_px: MEDIA_SOLO_WIDTH,
+            height_px: MEDIA_HEIGHT,
+            radius_px: 16.0,
+        }
+    }
+}
 const OPEN_SECONDS: f32 = 0.2;
 const LEAVE_DELAY: Duration = Duration::from_millis(400);
 
@@ -61,6 +86,9 @@ const LEAVE_DELAY: Duration = Duration::from_millis(400);
 struct MultiWindowLayout {
     screen: RECT,
     bounds: RECT,
+    cards_rect: Option<RECT>,
+    media_rect: Option<RECT>,
+    media_buttons: [RECT; 3],
     cards: Vec<RECT>,
     per_page: usize,
     /// The screen edge the dock is on: the view opens away from it.
@@ -68,7 +96,39 @@ struct MultiWindowLayout {
 }
 
 impl MultiWindowLayout {
+    #[cfg(test)]
     fn new(screen: RECT, anchor: RECT, edge: DockEdge, scale: f32, count: usize) -> Self {
+        Self::with_media(screen, anchor, edge, scale, count, false)
+    }
+
+    fn with_media(
+        screen: RECT,
+        anchor: RECT,
+        edge: DockEdge,
+        scale: f32,
+        count: usize,
+        show_media: bool,
+    ) -> Self {
+        Self::with_media_style(
+            screen,
+            anchor,
+            edge,
+            scale,
+            count,
+            show_media,
+            MediaCardStyle::default(),
+        )
+    }
+
+    fn with_media_style(
+        screen: RECT,
+        anchor: RECT,
+        edge: DockEdge,
+        scale: f32,
+        count: usize,
+        show_media: bool,
+        media_style: MediaCardStyle,
+    ) -> Self {
         let gap = (10.0 * scale) as i32;
         // On a side dock the row of previews sits beside the icon, in the
         // width left between the dock and the far side of the screen.
@@ -81,14 +141,107 @@ impl MultiWindowLayout {
         let per_page = (((available - 2.0 * PADDING * scale + GAP * scale)
             / ((CARD_WIDTH + GAP) * scale)) as usize)
             .clamp(1, 5);
-        let shown = count.min(per_page);
-        let header = if count > per_page { HEADER } else { 0.0 };
-        let card_width = (CARD_WIDTH * scale).min((available - 2.0 * PADDING * scale).max(1.0));
-        let width = (2.0 * PADDING * scale
-            + shown as f32 * card_width
-            + shown.saturating_sub(1) as f32 * GAP * scale)
-            .ceil() as i32;
-        let height = ((2.0 * PADDING + header + CARD_HEIGHT) * scale).ceil() as i32;
+        let (width, height, cards_rect, media_rect, cards) = if count > 0 {
+            let shown = count.min(per_page);
+            let header = if count > per_page { HEADER } else { 0.0 };
+            let card_width = (CARD_WIDTH * scale).min((available - 2.0 * PADDING * scale).max(1.0));
+            let cards_w = (2.0 * PADDING * scale
+                + shown as f32 * card_width
+                + shown.saturating_sub(1) as f32 * GAP * scale)
+                .ceil() as i32;
+            let cards_h = ((2.0 * PADDING + header + CARD_HEIGHT) * scale).ceil() as i32;
+            if show_media {
+                let media_w = cards_w
+                    .clamp(
+                        (MEDIA_MIN_WIDTH.min(media_style.width_px) * scale).ceil() as i32,
+                        (media_style.width_px.max(MEDIA_MAX_WIDTH) * scale).ceil() as i32,
+                    )
+                    .min(available.floor() as i32)
+                    .max(1);
+                let media_h = (media_style.height_px * scale).ceil() as i32;
+                let gap_y = (MEDIA_GAP * scale).round() as i32;
+                let width = cards_w.max(media_w);
+                let height = cards_h + gap_y + media_h;
+                let cards_left = (width - cards_w) / 2;
+                let media_left = (width - media_w) / 2;
+                let cards = (0..shown)
+                    .map(|index| {
+                        let x = cards_left as f32
+                            + PADDING * scale
+                            + index as f32 * (card_width + GAP * scale);
+                        let y = (PADDING + header) * scale;
+                        RECT {
+                            left: x.round() as i32,
+                            top: y.round() as i32,
+                            right: (x + card_width).round() as i32,
+                            bottom: (y + CARD_HEIGHT * scale).round() as i32,
+                        }
+                    })
+                    .collect();
+                (
+                    width,
+                    height,
+                    Some(RECT {
+                        left: cards_left,
+                        top: 0,
+                        right: cards_left + cards_w,
+                        bottom: cards_h,
+                    }),
+                    Some(RECT {
+                        left: media_left,
+                        top: cards_h + gap_y,
+                        right: media_left + media_w,
+                        bottom: height,
+                    }),
+                    cards,
+                )
+            } else {
+                let cards = (0..shown)
+                    .map(|index| {
+                        let x = PADDING * scale + index as f32 * (card_width + GAP * scale);
+                        let y = (PADDING + header) * scale;
+                        RECT {
+                            left: x.round() as i32,
+                            top: y.round() as i32,
+                            right: (x + card_width).round() as i32,
+                            bottom: (y + CARD_HEIGHT * scale).round() as i32,
+                        }
+                    })
+                    .collect();
+                (
+                    cards_w,
+                    cards_h,
+                    Some(RECT {
+                        left: 0,
+                        top: 0,
+                        right: cards_w,
+                        bottom: cards_h,
+                    }),
+                    None,
+                    cards,
+                )
+            }
+        } else if show_media {
+            let media_w = ((media_style.width_px * scale).ceil() as i32)
+                .min(available.floor() as i32)
+                .max(1);
+            let media_h = (media_style.height_px * scale).ceil() as i32;
+            (
+                media_w,
+                media_h,
+                None,
+                Some(RECT {
+                    left: 0,
+                    top: 0,
+                    right: media_w,
+                    bottom: media_h,
+                }),
+                Vec::new(),
+            )
+        } else {
+            let empty = (2.0 * PADDING * scale).ceil() as i32;
+            (empty, empty, None, None, Vec::new())
+        };
         let middle_y = (anchor.top + (anchor.bottom - anchor.top) / 2) - height / 2;
         let beside_top = middle_y.clamp(screen.top, (screen.bottom - height).max(screen.top));
         let (left, top) = match edge {
@@ -100,18 +253,22 @@ impl MultiWindowLayout {
             DockEdge::Left => ((anchor.right + gap).min(screen.right - width), beside_top),
             DockEdge::Right => ((anchor.left - gap - width).max(screen.left), beside_top),
         };
-        let cards = (0..shown)
-            .map(|index| {
-                let x = PADDING * scale + index as f32 * (card_width + GAP * scale);
-                let y = (PADDING + header) * scale;
-                RECT {
-                    left: x.round() as i32,
-                    top: y.round() as i32,
-                    right: (x + card_width).round() as i32,
-                    bottom: (y + CARD_HEIGHT * scale).round() as i32,
-                }
-            })
-            .collect();
+        let media_buttons = media_rect.map_or([RECT::default(); 3], |mr| {
+            let btn = (MEDIA_BTN_SIZE * scale).round() as i32;
+            let btn_gap = (MEDIA_BTN_GAP * scale).round() as i32;
+            let pad_right = (10.0 * scale).round() as i32;
+            let btn_top = mr.top + ((mr.bottom - mr.top) - btn) / 2;
+            let next_left = (mr.right - pad_right - btn).max(mr.left);
+            let play_left = (next_left - btn_gap - btn).max(mr.left);
+            let prev_left = (play_left - btn_gap - btn).max(mr.left);
+            let make = |l: i32| RECT {
+                left: l,
+                top: btn_top,
+                right: l + btn,
+                bottom: btn_top + btn,
+            };
+            [make(prev_left), make(play_left), make(next_left)]
+        });
         Self {
             screen,
             bounds: RECT {
@@ -120,10 +277,26 @@ impl MultiWindowLayout {
                 right: left + width,
                 bottom: top + height,
             },
+            cards_rect,
+            media_rect,
+            media_buttons,
             cards,
             per_page,
             edge,
         }
+    }
+
+    fn hit_media_button(&self, point: POINT) -> Option<media::Control> {
+        self.media_rect?;
+        const CONTROLS: [media::Control; 3] = [
+            media::Control::Previous,
+            media::Control::PlayPause,
+            media::Control::Next,
+        ];
+        self.media_buttons
+            .iter()
+            .zip(CONTROLS)
+            .find_map(|(&rect, control)| contains(rect, point).then_some(control))
     }
 
     fn hit(&self, point: POINT) -> Option<usize> {
@@ -221,6 +394,7 @@ fn thumbnail_top_inset(scale: f32) -> f32 {
 pub enum MultiWindowAction {
     Activate(isize),
     Close(isize),
+    Media(u64, media::Control),
 }
 
 struct Card {
@@ -237,18 +411,24 @@ pub struct MultiWindowView {
     target: Option<DesktopWindowTarget>,
     thumbnails: Thumbnails,
     windows: Vec<isize>,
+    media: Option<media::SessionInfo>,
+    media_radius_px: f32,
     layout: MultiWindowLayout,
     anchor: RECT,
     scale: f32,
     theme: Theme,
     page: usize,
     cards: Vec<Card>,
+    media_pill: Option<ContainerVisual>,
+    media_highlights: [Option<SpriteVisual>; 3],
     opened: Instant,
     animated: bool,
     left_at: Option<Instant>,
     pressed: Option<usize>,
     close_hovered: Option<usize>,
     close_pressed: Option<usize>,
+    media_hovered: Option<media::Control>,
+    media_pressed: Option<media::Control>,
     mouse_was_down: bool,
     foreground: isize,
     peek_dwell: peek::Dwell,
@@ -275,6 +455,7 @@ impl MultiWindowView {
         Ok(())
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         gfx: &Gfx,
@@ -284,6 +465,43 @@ impl MultiWindowView {
         scale: f32,
         theme: Theme,
     ) -> Result<Self> {
+        Self::show_with_media(gfx, app_id, windows, None, at, scale, theme)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_with_media(
+        gfx: &Gfx,
+        app_id: String,
+        windows: Vec<isize>,
+        media: Option<media::SessionInfo>,
+        at: &Anchor,
+        scale: f32,
+        theme: Theme,
+    ) -> Result<Self> {
+        Self::show_with_media_style(
+            gfx,
+            app_id,
+            windows,
+            media,
+            at,
+            scale,
+            theme,
+            MediaCardStyle::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_with_media_style(
+        gfx: &Gfx,
+        app_id: String,
+        windows: Vec<isize>,
+        media: Option<media::SessionInfo>,
+        at: &Anchor,
+        scale: f32,
+        theme: Theme,
+        media_style: MediaCardStyle,
+    ) -> Result<Self> {
         // SAFETY: Class and window belong to this UI thread. Once created,
         // `view` owns the HWND even if subsequent graphics setup fails.
         let hwnd = unsafe {
@@ -292,7 +510,7 @@ impl MultiWindowView {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(multi_window_view_proc),
                 hInstance: instance.into(),
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hCursor: LoadCursorW(None, IDC_HAND)?,
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -316,13 +534,25 @@ impl MultiWindowView {
             hwnd,
             target: None,
             thumbnails: Thumbnails::new(hwnd),
-            layout: MultiWindowLayout::new(at.screen, at.icon, at.edge, scale, windows.len()),
+            layout: MultiWindowLayout::with_media_style(
+                at.screen,
+                at.icon,
+                at.edge,
+                scale,
+                windows.len(),
+                media.is_some(),
+                media_style,
+            ),
             windows,
+            media,
+            media_radius_px: media_style.radius_px,
             anchor: at.icon,
             scale,
             theme,
             page: 0,
             cards: Vec::new(),
+            media_pill: None,
+            media_highlights: [None, None, None],
             opened: Instant::now(),
             drawn: None,
             animated: animations_enabled(),
@@ -330,6 +560,8 @@ impl MultiWindowView {
             pressed: None,
             close_hovered: None,
             close_pressed: None,
+            media_hovered: None,
+            media_pressed: None,
             mouse_was_down: false,
             foreground: tracker::foreground_window(),
             peek_dwell: peek::Dwell::default(),
@@ -394,172 +626,458 @@ impl MultiWindowView {
         self.pressed = None;
         self.close_pressed = None;
         self.close_hovered = None;
+        self.media_pressed = None;
+        self.media_hovered = None;
+        self.media_pill = None;
+        self.media_highlights = [None, None, None];
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
-        let width = (self.layout.bounds.right - self.layout.bounds.left) as f32;
-        let height = (self.layout.bounds.bottom - self.layout.bounds.top) as f32;
-        let panel = self.theme.panel(
-            gfx,
-            Vector2 {
-                X: width,
-                Y: height,
-            },
-            18.0 * self.scale,
-            self.scale,
-        )?;
-        layers.InsertAtTop(&panel)?;
         let ink = if self.theme.light {
             Ink::Dark
         } else {
             Ink::Light
         };
-        if self.windows.len() > self.layout.per_page {
-            let heading = format!(
-                "{}–{} / {}",
-                self.page + 1,
-                (self.page + self.layout.per_page).min(self.windows.len()),
-                self.windows.len()
-            );
-            let label = gfx.text_brush(&heading, self.scale, true, ink)?;
-            let header = c.CreateSpriteVisual()?;
-            header.SetBrush(&label.brush)?;
-            header.SetSize(Vector2 {
-                X: label.width.min(width - 2.0 * PADDING * self.scale),
-                Y: label.height,
-            })?;
-            header.SetOffset(Vector3 {
-                X: PADDING * self.scale,
-                Y: PADDING * self.scale,
-                Z: 0.0,
-            })?;
-            layers.InsertAtTop(&header)?;
-        }
         self.cards.clear();
-        let shown =
-            &self.windows[self.page..(self.page + self.layout.per_page).min(self.windows.len())];
-        self.thumbnails.sync(shown);
-        for (&hwnd, rect) in shown.iter().zip(&self.layout.cards) {
-            let card = c.CreateContainerVisual()?;
-            let size = Vector2 {
-                X: (rect.right - rect.left) as f32,
-                Y: (rect.bottom - rect.top) as f32,
-            };
-            card.SetSize(size)?;
-            let shape = c.CreateRoundedRectangleGeometry()?;
-            shape.SetSize(size)?;
-            shape.SetCornerRadius(Vector2 {
-                X: muelle_core::preview::PREVIEW_CARD_CORNER_RADIUS * self.scale,
-                Y: muelle_core::preview::PREVIEW_CARD_CORNER_RADIUS * self.scale,
-            })?;
-            card.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
-            let background = c.CreateSpriteVisual()?;
-            background.SetSize(size)?;
-            background.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
-                Color {
-                    A: 56,
-                    R: 241,
-                    G: 241,
-                    B: 244,
-                }
-            } else {
-                Color {
-                    A: 40,
-                    R: 38,
-                    G: 38,
-                    B: 43,
-                }
-            })?)?;
-            card.Children()?.InsertAtTop(&background)?;
-            let highlight = c.CreateSpriteVisual()?;
-            highlight.SetSize(size)?;
-            highlight.SetBrush(&c.CreateColorBrushWithColor(Color {
-                A: 75,
-                R: 80,
-                G: 150,
-                B: 255,
-            })?)?;
-            highlight.SetOpacity(0.0)?;
-            card.Children()?.InsertAtTop(&highlight)?;
-            let title = tracker::title(hwnd);
-            let title = if title.is_empty() {
-                text().new_window.replace('&', "")
-            } else {
-                title
-            };
-            let close_bounds = muelle_core::preview::close_button_bounds(
-                muelle_core::layout::Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: size.X,
-                    height: size.Y,
+        if let Some(cr) = self.layout.cards_rect {
+            let cards_width = (cr.right - cr.left) as f32;
+            let cards_height = (cr.bottom - cr.top) as f32;
+            let panel = self.theme.panel(
+                gfx,
+                Vector2 {
+                    X: cards_width,
+                    Y: cards_height,
                 },
+                18.0 * self.scale,
                 self.scale,
-            );
-            let label = gfx.text_brush_fitted(
-                &title,
-                self.scale,
-                13.0,
-                false,
-                ink,
-                (close_bounds.hit.x - (CAPTION_INSET + CLOSE_BUTTON_GAP) * self.scale).max(1.0),
             )?;
-            let caption = c.CreateSpriteVisual()?;
-            caption.SetBrush(&label.brush)?;
-            caption.SetSize(Vector2 {
-                X: label.width,
-                Y: label.height,
-            })?;
-            caption.SetOffset(Vector3 {
-                X: CAPTION_INSET * self.scale,
-                Y: ((CAPTION_HEIGHT * self.scale - label.height) / 2.0).round(),
+            panel.SetOffset(Vector3 {
+                X: cr.left as f32,
+                Y: cr.top as f32,
                 Z: 0.0,
             })?;
-            card.Children()?.InsertAtTop(&caption)?;
-
-            let (close_btn, close_normal_brush, close_hover_brush) = {
-                let card_rect = muelle_core::layout::Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: size.X,
-                    height: size.Y,
-                };
-                let btn_bounds = muelle_core::preview::close_button_bounds(card_rect, self.scale);
-                let btn_side = btn_bounds.visual.width as u32;
-                let normal_brush = gfx.close_button_brush(btn_side, false, self.theme.light)?;
-                let hover_brush = gfx.close_button_brush(btn_side, true, self.theme.light)?;
-
-                let btn_visual = c.CreateSpriteVisual()?;
-                btn_visual.SetBrush(&normal_brush)?;
-                btn_visual.SetSize(Vector2 {
-                    X: btn_bounds.visual.width,
-                    Y: btn_bounds.visual.height,
+            layers.InsertAtTop(&panel)?;
+            if self.windows.len() > self.layout.per_page {
+                let heading = format!(
+                    "{}–{} / {}",
+                    self.page + 1,
+                    (self.page + self.layout.per_page).min(self.windows.len()),
+                    self.windows.len()
+                );
+                let label = gfx.text_brush(&heading, self.scale, true, ink)?;
+                let header = c.CreateSpriteVisual()?;
+                header.SetBrush(&label.brush)?;
+                header.SetSize(Vector2 {
+                    X: label.width.min(cards_width - 2.0 * PADDING * self.scale),
+                    Y: label.height,
                 })?;
-                btn_visual.SetOffset(Vector3 {
-                    X: btn_bounds.visual.x,
-                    Y: btn_bounds.visual.y,
+                header.SetOffset(Vector3 {
+                    X: cr.left as f32 + PADDING * self.scale,
+                    Y: cr.top as f32 + PADDING * self.scale,
                     Z: 0.0,
                 })?;
-                btn_visual.SetOpacity(0.0)?;
-                card.Children()?.InsertAtTop(&btn_visual)?;
+                layers.InsertAtTop(&header)?;
+            }
+            let shown = &self.windows
+                [self.page..(self.page + self.layout.per_page).min(self.windows.len())];
+            self.thumbnails.sync(shown);
+            for (&hwnd, rect) in shown.iter().zip(&self.layout.cards) {
+                let card = c.CreateContainerVisual()?;
+                let size = Vector2 {
+                    X: (rect.right - rect.left) as f32,
+                    Y: (rect.bottom - rect.top) as f32,
+                };
+                card.SetSize(size)?;
+                let shape = c.CreateRoundedRectangleGeometry()?;
+                shape.SetSize(size)?;
+                shape.SetCornerRadius(Vector2 {
+                    X: muelle_core::preview::PREVIEW_CARD_CORNER_RADIUS * self.scale,
+                    Y: muelle_core::preview::PREVIEW_CARD_CORNER_RADIUS * self.scale,
+                })?;
+                card.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
+                let background = c.CreateSpriteVisual()?;
+                background.SetSize(size)?;
+                background.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
+                    Color {
+                        A: 56,
+                        R: 241,
+                        G: 241,
+                        B: 244,
+                    }
+                } else {
+                    Color {
+                        A: 40,
+                        R: 38,
+                        G: 38,
+                        B: 43,
+                    }
+                })?)?;
+                card.Children()?.InsertAtTop(&background)?;
+                let highlight = c.CreateSpriteVisual()?;
+                highlight.SetSize(size)?;
+                highlight.SetBrush(&c.CreateColorBrushWithColor(Color {
+                    A: 75,
+                    R: 80,
+                    G: 150,
+                    B: 255,
+                })?)?;
+                highlight.SetOpacity(0.0)?;
+                card.Children()?.InsertAtTop(&highlight)?;
+                let title = tracker::title(hwnd);
+                let title = if title.is_empty() {
+                    text().new_window.replace('&', "")
+                } else {
+                    title
+                };
+                let close_bounds = muelle_core::preview::close_button_bounds(
+                    muelle_core::layout::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: size.X,
+                        height: size.Y,
+                    },
+                    self.scale,
+                );
+                let label = gfx.text_brush_fitted(
+                    &title,
+                    self.scale,
+                    13.0,
+                    false,
+                    ink,
+                    (close_bounds.hit.x - (CAPTION_INSET + CLOSE_BUTTON_GAP) * self.scale).max(1.0),
+                )?;
+                let caption = c.CreateSpriteVisual()?;
+                caption.SetBrush(&label.brush)?;
+                caption.SetSize(Vector2 {
+                    X: label.width,
+                    Y: label.height,
+                })?;
+                caption.SetOffset(Vector3 {
+                    X: CAPTION_INSET * self.scale,
+                    Y: ((CAPTION_HEIGHT * self.scale - label.height) / 2.0).round(),
+                    Z: 0.0,
+                })?;
+                card.Children()?.InsertAtTop(&caption)?;
 
-                (btn_visual, normal_brush, hover_brush)
-            };
+                let (close_btn, close_normal_brush, close_hover_brush) = {
+                    let card_rect = muelle_core::layout::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: size.X,
+                        height: size.Y,
+                    };
+                    let btn_bounds =
+                        muelle_core::preview::close_button_bounds(card_rect, self.scale);
+                    let btn_side = btn_bounds.visual.width as u32;
+                    let normal_brush = gfx.close_button_brush(btn_side, false, self.theme.light)?;
+                    let hover_brush = gfx.close_button_brush(btn_side, true, self.theme.light)?;
 
-            layers.InsertAtTop(&card)?;
-            self.cards.push(Card {
-                root: card,
-                highlight,
-                close_btn,
-                close_normal_brush,
-                close_hover_brush,
-            });
+                    let btn_visual = c.CreateSpriteVisual()?;
+                    btn_visual.SetBrush(&normal_brush)?;
+                    btn_visual.SetSize(Vector2 {
+                        X: btn_bounds.visual.width,
+                        Y: btn_bounds.visual.height,
+                    })?;
+                    btn_visual.SetOffset(Vector3 {
+                        X: btn_bounds.visual.x,
+                        Y: btn_bounds.visual.y,
+                        Z: 0.0,
+                    })?;
+                    btn_visual.SetOpacity(0.0)?;
+                    card.Children()?.InsertAtTop(&btn_visual)?;
+
+                    (btn_visual, normal_brush, hover_brush)
+                };
+
+                layers.InsertAtTop(&card)?;
+                self.cards.push(Card {
+                    root: card,
+                    highlight,
+                    close_btn,
+                    close_normal_brush,
+                    close_hover_brush,
+                });
+            }
+        } else {
+            self.thumbnails.sync(&[]);
+        }
+        if let (Some(mr), Some(session)) = (self.layout.media_rect, self.media.clone()) {
+            self.rebuild_media_pill(gfx, &layers, mr, &session, ink)?;
         }
         if let Some(target) = &self.target {
             target.SetRoot(&root)?;
         }
         self.opened = Instant::now();
         self.drawn = None;
+        Ok(())
+    }
+
+    fn rebuild_media_pill(
+        &mut self,
+        gfx: &Gfx,
+        layers: &windows::UI::Composition::VisualCollection,
+        mr: RECT,
+        session: &media::SessionInfo,
+        ink: Ink,
+    ) -> Result<()> {
+        let c = &gfx.compositor;
+        let width = (mr.right - mr.left) as f32;
+        let height = (mr.bottom - mr.top) as f32;
+        let pill = c.CreateContainerVisual()?;
+        pill.SetSize(Vector2 {
+            X: width,
+            Y: height,
+        })?;
+        pill.SetOffset(Vector3 {
+            X: mr.left as f32,
+            Y: mr.top as f32,
+            Z: 0.0,
+        })?;
+        let pill_layers = pill.Children()?;
+        let glass = self.theme.panel(
+            gfx,
+            Vector2 {
+                X: width,
+                Y: height,
+            },
+            self.media_radius_px * self.scale,
+            self.scale,
+        )?;
+        pill_layers.InsertAtTop(&glass)?;
+
+        let art_side = (34.0 * self.scale).round();
+        let art_x = (10.0 * self.scale).round();
+        let art_y = ((height - art_side) / 2.0).round();
+        if let Some(artwork) = &session.artwork {
+            let art = c.CreateSpriteVisual()?;
+            art.SetSize(Vector2 {
+                X: art_side,
+                Y: art_side,
+            })?;
+            art.SetOffset(Vector3 {
+                X: art_x,
+                Y: art_y,
+                Z: 0.0,
+            })?;
+            let clip_geo = c.CreateRoundedRectangleGeometry()?;
+            clip_geo.SetSize(Vector2 {
+                X: art_side,
+                Y: art_side,
+            })?;
+            clip_geo.SetCornerRadius(Vector2 {
+                X: art_side / 2.0,
+                Y: art_side / 2.0,
+            })?;
+            art.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geo)?)?;
+            art.SetBrush(&gfx.icon_brush(artwork, art_side as u32)?)?;
+            pill_layers.InsertAtTop(&art)?;
+        } else {
+            let badge = c.CreateSpriteVisual()?;
+            badge.SetSize(Vector2 {
+                X: art_side,
+                Y: art_side,
+            })?;
+            badge.SetOffset(Vector3 {
+                X: art_x,
+                Y: art_y,
+                Z: 0.0,
+            })?;
+            let clip_geo = c.CreateRoundedRectangleGeometry()?;
+            clip_geo.SetSize(Vector2 {
+                X: art_side,
+                Y: art_side,
+            })?;
+            clip_geo.SetCornerRadius(Vector2 {
+                X: art_side / 2.0,
+                Y: art_side / 2.0,
+            })?;
+            badge.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geo)?)?;
+            badge.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
+                Color {
+                    A: 24,
+                    R: 18,
+                    G: 22,
+                    B: 28,
+                }
+            } else {
+                Color {
+                    A: 28,
+                    R: 255,
+                    G: 255,
+                    B: 255,
+                }
+            })?)?;
+            pill_layers.InsertAtTop(&badge)?;
+            let note = gfx.glyph_brush(&[('\u{E8D6}', 0.85)], self.scale, ink)?;
+            let note_visual = c.CreateSpriteVisual()?;
+            note_visual.SetBrush(&note.brush)?;
+            note_visual.SetSize(Vector2 {
+                X: note.width,
+                Y: note.height,
+            })?;
+            note_visual.SetOffset(Vector3 {
+                X: art_x + (art_side - note.width) / 2.0,
+                Y: art_y + (art_side - note.height) / 2.0,
+                Z: 0.0,
+            })?;
+            note_visual.SetOpacity(0.8)?;
+            pill_layers.InsertAtTop(&note_visual)?;
+        }
+
+        let text_left = art_x + art_side + 10.0 * self.scale;
+        let controls_left = (self.layout.media_buttons[0].left - mr.left) as f32;
+        let text_avail = (controls_left - text_left - 8.0 * self.scale).max(20.0);
+        let title_str = if session.title.trim().is_empty() {
+            session.name.as_str()
+        } else {
+            session.title.as_str()
+        };
+        let subtitle_str = if !session.artist.trim().is_empty() {
+            session.artist.as_str()
+        } else if !session.title.trim().is_empty() {
+            session.name.as_str()
+        } else {
+            ""
+        };
+        if !title_str.is_empty() {
+            let title_brush =
+                gfx.text_brush_fitted(title_str, self.scale, 12.0, true, ink, text_avail)?;
+            let title_visual = c.CreateSpriteVisual()?;
+            title_visual.SetBrush(&title_brush.brush)?;
+            title_visual.SetSize(Vector2 {
+                X: title_brush.width,
+                Y: title_brush.height,
+            })?;
+            let y = if subtitle_str.is_empty() {
+                (height - title_brush.height) / 2.0
+            } else {
+                (height / 2.0 - title_brush.height).max(6.0 * self.scale)
+            };
+            title_visual.SetOffset(Vector3 {
+                X: text_left,
+                Y: y,
+                Z: 0.0,
+            })?;
+            pill_layers.InsertAtTop(&title_visual)?;
+        }
+        if !subtitle_str.is_empty() {
+            let sub_brush =
+                gfx.text_brush_fitted(subtitle_str, self.scale, 10.5, false, ink, text_avail)?;
+            let sub_visual = c.CreateSpriteVisual()?;
+            sub_visual.SetBrush(&sub_brush.brush)?;
+            sub_visual.SetSize(Vector2 {
+                X: sub_brush.width,
+                Y: sub_brush.height,
+            })?;
+            sub_visual.SetOffset(Vector3 {
+                X: text_left,
+                Y: (height / 2.0 + 1.0 * self.scale)
+                    .min(height - sub_brush.height - 4.0 * self.scale),
+                Z: 0.0,
+            })?;
+            sub_visual.SetOpacity(0.68)?;
+            pill_layers.InsertAtTop(&sub_visual)?;
+        }
+
+        let controls = [
+            (media::Control::Previous, '\u{E892}', session.previous),
+            (
+                media::Control::PlayPause,
+                if session.playing {
+                    '\u{E769}'
+                } else {
+                    '\u{E768}'
+                },
+                session.toggle,
+            ),
+            (media::Control::Next, '\u{E893}', session.next),
+        ];
+        for (idx, ((_control, glyph, enabled), rect)) in controls
+            .into_iter()
+            .zip(self.layout.media_buttons)
+            .enumerate()
+        {
+            let bw = (rect.right - rect.left) as f32;
+            let bh = (rect.bottom - rect.top) as f32;
+            let bx = (rect.left - mr.left) as f32;
+            let by = (rect.top - mr.top) as f32;
+            let btn_clip = c.CreateRoundedRectangleGeometry()?;
+            btn_clip.SetSize(Vector2 { X: bw, Y: bh })?;
+            btn_clip.SetCornerRadius(Vector2 {
+                X: bw / 2.0,
+                Y: bh / 2.0,
+            })?;
+            if idx == 1 {
+                let circle = c.CreateSpriteVisual()?;
+                circle.SetSize(Vector2 { X: bw, Y: bh })?;
+                circle.SetOffset(Vector3 {
+                    X: bx,
+                    Y: by,
+                    Z: 0.0,
+                })?;
+                circle.SetClip(&c.CreateGeometricClipWithGeometry(&btn_clip)?)?;
+                circle.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
+                    Color {
+                        A: 22,
+                        R: 18,
+                        G: 22,
+                        B: 28,
+                    }
+                } else {
+                    Color {
+                        A: 26,
+                        R: 255,
+                        G: 255,
+                        B: 255,
+                    }
+                })?)?;
+                pill_layers.InsertAtTop(&circle)?;
+            }
+            let hover = c.CreateSpriteVisual()?;
+            hover.SetSize(Vector2 { X: bw, Y: bh })?;
+            hover.SetOffset(Vector3 {
+                X: bx,
+                Y: by,
+                Z: 0.0,
+            })?;
+            hover.SetClip(&c.CreateGeometricClipWithGeometry(&btn_clip)?)?;
+            hover.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
+                Color {
+                    A: 34,
+                    R: 18,
+                    G: 22,
+                    B: 28,
+                }
+            } else {
+                Color {
+                    A: 42,
+                    R: 255,
+                    G: 255,
+                    B: 255,
+                }
+            })?)?;
+            hover.SetOpacity(0.0)?;
+            pill_layers.InsertAtTop(&hover)?;
+            self.media_highlights[idx] = Some(hover);
+
+            let glyph_brush = gfx.glyph_brush(&[(glyph, 0.9)], self.scale, ink)?;
+            let glyph_visual = c.CreateSpriteVisual()?;
+            glyph_visual.SetBrush(&glyph_brush.brush)?;
+            glyph_visual.SetSize(Vector2 {
+                X: glyph_brush.width,
+                Y: glyph_brush.height,
+            })?;
+            glyph_visual.SetOffset(Vector3 {
+                X: bx + (bw - glyph_brush.width) / 2.0,
+                Y: by + (bh - glyph_brush.height) / 2.0,
+                Z: 0.0,
+            })?;
+            glyph_visual.SetOpacity(if enabled { 0.95 } else { 0.30 })?;
+            pill_layers.InsertAtTop(&glyph_visual)?;
+        }
+
+        layers.InsertAtTop(&pill)?;
+        self.media_pill = Some(pill);
         Ok(())
     }
 
@@ -577,13 +1095,46 @@ impl MultiWindowView {
         let eased = 1.0 - (1.0 - progress).powi(3);
         let hovered = self.layout.hit(cursor);
         let close_hovered = self.layout.hit_close(cursor, self.scale);
-        if progress >= 1.0 && self.drawn == Some(hovered) && self.close_hovered == close_hovered {
+        let media_hovered = self.enabled_media_hit(cursor);
+        if progress >= 1.0
+            && self.drawn == Some(hovered)
+            && self.close_hovered == close_hovered
+            && self.media_hovered == media_hovered
+        {
             return Ok(());
         }
         self.close_hovered = close_hovered;
+        self.media_hovered = media_hovered;
         let center = (self.anchor.left + (self.anchor.right - self.anchor.left) / 2
             - self.layout.bounds.left) as f32;
         let travel = (1.0 - eased) * 36.0 * self.scale;
+        if let (Some(pill), Some(mr)) = (&self.media_pill, self.layout.media_rect) {
+            let pill_travel = (1.0 - eased) * 20.0 * self.scale;
+            let (px, py) = match self.layout.edge {
+                DockEdge::Bottom => (mr.left as f32, mr.top as f32 + pill_travel),
+                DockEdge::Left => (mr.left as f32 - pill_travel, mr.top as f32),
+                DockEdge::Right => (mr.left as f32 + pill_travel, mr.top as f32),
+            };
+            pill.SetOffset(Vector3 {
+                X: px,
+                Y: py,
+                Z: 0.0,
+            })?;
+            pill.SetOpacity(eased)?;
+            for (highlight, control) in self.media_highlights.iter().zip([
+                media::Control::Previous,
+                media::Control::PlayPause,
+                media::Control::Next,
+            ]) {
+                if let Some(visual) = highlight {
+                    visual.SetOpacity(if media_hovered == Some(control) {
+                        1.0
+                    } else {
+                        0.0
+                    })?;
+                }
+            }
+        }
         for (index, (card, rect)) in self.cards.iter().zip(&self.layout.cards).enumerate() {
             let width = (rect.right - rect.left) as f32;
             // Above a bottom dock the cards fan out of the icon and rise; beside
@@ -732,8 +1283,26 @@ impl MultiWindowView {
         Ok(())
     }
 
+    fn enabled_media_hit(&self, point: POINT) -> Option<media::Control> {
+        let control = self.layout.hit_media_button(point)?;
+        let session = self.media.as_ref()?;
+        let enabled = match control {
+            media::Control::Previous => session.previous,
+            media::Control::PlayPause => session.toggle,
+            media::Control::Next => session.next,
+        };
+        enabled.then_some(control)
+    }
+
     fn press_at(&mut self, point: POINT) {
         self.clear_peek();
+        if let Some(control) = self.enabled_media_hit(point) {
+            self.media_pressed = Some(control);
+            self.close_pressed = None;
+            self.pressed = None;
+            return;
+        }
+        self.media_pressed = None;
         // Do not select a card while it is still moving past another card.
         if !self.animated || self.opened.elapsed().as_secs_f32() >= OPEN_SECONDS {
             if let Some(index) = self.layout.hit_close(point, self.scale) {
@@ -754,6 +1323,12 @@ impl MultiWindowView {
     }
 
     fn release_at(&mut self, point: POINT) -> Option<MultiWindowAction> {
+        if let Some(pressed_media) = self.media_pressed.take()
+            && self.enabled_media_hit(point) == Some(pressed_media)
+            && let Some(session) = &self.media
+        {
+            return Some(MultiWindowAction::Media(session.id, pressed_media));
+        }
         if let Some(pressed_close) = self.close_pressed.take()
             && self.layout.hit_close(point, self.scale) == Some(pressed_close)
         {
@@ -781,18 +1356,43 @@ impl MultiWindowView {
     pub fn sync_windows(&mut self, gfx: &Gfx, windows: Vec<isize>) -> Result<bool> {
         self.clear_peek();
         self.windows = windows;
-        if self.windows.is_empty() {
+        if self.windows.is_empty() && self.media.is_none() {
             return Ok(false);
         }
-        if self.page >= self.windows.len() {
+        self.relayout(gfx)?;
+        Ok(true)
+    }
+
+    pub fn sync_media(&mut self, gfx: &Gfx, media: Option<media::SessionInfo>) -> Result<bool> {
+        let same = match (&self.media, &media) {
+            (Some(a), Some(b)) => a.same_visual(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return Ok(!self.windows.is_empty() || self.media.is_some());
+        }
+        self.media = media;
+        if self.windows.is_empty() && self.media.is_none() {
+            return Ok(false);
+        }
+        self.relayout(gfx)?;
+        Ok(true)
+    }
+
+    fn relayout(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.windows.is_empty() {
+            self.page = 0;
+        } else if self.page >= self.windows.len() {
             self.page = self.page.saturating_sub(self.layout.per_page);
         }
-        self.layout = MultiWindowLayout::new(
+        self.layout = MultiWindowLayout::with_media(
             self.layout.screen,
             self.anchor,
             self.layout.edge,
             self.scale,
             self.windows.len(),
+            self.media.is_some(),
         );
         let bounds = self.layout.bounds;
         unsafe {
@@ -808,7 +1408,7 @@ impl MultiWindowView {
         }
         self.rebuild(gfx)?;
         self.update()?;
-        Ok(true)
+        Ok(())
     }
 
     pub fn remove_window(&mut self, gfx: &Gfx, hwnd: isize) -> Result<bool> {
@@ -1465,5 +2065,70 @@ mod tests {
             );
         }
         assert!(layout.per_page < 20);
+    }
+
+    #[test]
+    fn floating_media_layout_separates_pill_below_cards_and_hits_controls() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let anchor = RECT {
+            left: 900,
+            top: 980,
+            right: 960,
+            bottom: 1040,
+        };
+        let with_cards =
+            MultiWindowLayout::with_media(screen, anchor, DockEdge::Bottom, 1.0, 2, true);
+        let Some(cards_rect) = with_cards.cards_rect else {
+            panic!("cards rect present");
+        };
+        let Some(media_rect) = with_cards.media_rect else {
+            panic!("floating media rect present");
+        };
+        // Pill floats below the window preview cards with a clean transparent gap.
+        assert!(
+            media_rect.top > cards_rect.bottom,
+            "media pill must float below cards, not attach"
+        );
+        assert_eq!(
+            media_rect.bottom,
+            with_cards.bounds.bottom - with_cards.bounds.top
+        );
+        assert!(with_cards.keeps_open(
+            anchor,
+            POINT {
+                x: with_cards.bounds.left + (media_rect.left + media_rect.right) / 2,
+                y: with_cards.bounds.top + cards_rect.bottom + 2,
+            }
+        ));
+        for (idx, control) in [
+            media::Control::Previous,
+            media::Control::PlayPause,
+            media::Control::Next,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rect = with_cards.media_buttons[idx];
+            assert_eq!(
+                with_cards.hit_media_button(POINT {
+                    x: (rect.left + rect.right) / 2,
+                    y: (rect.top + rect.bottom) / 2,
+                }),
+                Some(control)
+            );
+        }
+
+        // Minimized player with 0 windows still shows floating pill cleanly above the dock icon.
+        let solo = MultiWindowLayout::with_media(screen, anchor, DockEdge::Bottom, 1.0, 0, true);
+        assert!(solo.cards_rect.is_none());
+        let Some(solo_media) = solo.media_rect else {
+            panic!("solo media pill present");
+        };
+        assert!(solo_media.right > solo_media.left && solo_media.bottom > solo_media.top);
     }
 }

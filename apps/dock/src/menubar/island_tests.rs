@@ -185,7 +185,7 @@ fn native_progress_gesture_previews_commits_and_cancels_without_player_io() -> R
     bar.set_visible(false)?;
     bar.audio = None;
     let track = Track::test_fixture();
-    bar.media = Some(media::Watch::test_snapshot(track.clone()));
+    bar.media = Some(Arc::new(media::Watch::test_snapshot(track.clone())));
     let mut look = bar.look.clone().context("look")?;
     look.panel = Some(Island::Music);
     look.track = Some(track.clone());
@@ -1168,7 +1168,7 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
     let root = bar.surface.Children()?.First()?.Current()?;
     let mut update = look.track.clone().context("track for progress update")?;
     update.timeline = Track::test_fixture().timeline;
-    bar.media = Some(media::Watch::test_snapshot(update));
+    bar.media = Some(Arc::new(media::Watch::test_snapshot(update)));
     bar.media_changed(&gfx)?;
     assert_eq!(
         bar.surface.Children()?.First()?.Current()?,
@@ -1565,6 +1565,7 @@ fn changing_ui_language_redraws_unchanged_menu_bar_content() -> Result<()> {
         Language::Bn,
         Language::Pt,
         Language::Ru,
+        Language::Tr,
         Language::Es,
     ] {
         let previous = bar.surface.Children()?.First()?.Current()?;
@@ -2102,4 +2103,74 @@ fn hover_expand_arms_only_when_enabled_and_opens_when_pointer_stays_on_trigger()
     bar.island_hover_expand_at(&gfx, Island::Music, POINT { x: 960, y: 14 })?;
     assert_eq!(bar.panel, Some(Island::Music));
     Ok(())
+}
+
+#[test]
+fn wheel_volume_step_accumulates_precision_ticks_and_resets_on_reversal() {
+    use super::controls::{next_wheel_volume, wheel_volume_step};
+
+    let mut accum = 0;
+    assert_eq!(wheel_volume_step(&mut accum, 0), 0);
+    // Standard 120 detent yields +4 / -4 percentage points cleanly.
+    assert_eq!(wheel_volume_step(&mut accum, 120), 4);
+    assert_eq!(accum, 0);
+    assert_eq!(wheel_volume_step(&mut accum, -120), -4);
+    assert_eq!(accum, 0);
+
+    // Sub-detent precision scrolling accumulates until a full step is reached.
+    assert_eq!(wheel_volume_step(&mut accum, 15), 0);
+    assert_eq!(wheel_volume_step(&mut accum, 15), 1);
+    assert_eq!(accum, 0);
+
+    // Reversing direction discards opposing remainder so response is immediate.
+    assert_eq!(wheel_volume_step(&mut accum, 20), 0);
+    assert_eq!(wheel_volume_step(&mut accum, -30), -1);
+    assert_eq!(accum, 0);
+
+    let mut level_accum = 0;
+    assert_eq!(next_wheel_volume(98, &mut level_accum, 120), Some(100));
+    assert_eq!(next_wheel_volume(2, &mut level_accum, -120), Some(0));
+}
+
+#[test]
+fn volume_wheel_target_matches_capsule_music_panel_speaker_and_trigger_only() {
+    use super::controls::VolumeWheelTarget;
+
+    let target = VolumeWheelTarget {
+        bar_height: 28.0,
+        panel: Some(Island::Music),
+        panel_span: Span {
+            left: 700.0,
+            right: 1120.0,
+        },
+        panel_top: 33.0,
+        panel_bottom: 205.0,
+        volume_capsule: Some((1076.0, 33.0, 1120.0, 205.0)),
+        sound_zone: Some((1540.0, 1580.0)),
+        music_triggers: [
+            Some(Span {
+                left: 860.0,
+                right: 1020.0,
+            }),
+            None,
+        ],
+    };
+
+    // Inside open volume capsule and music popup.
+    assert!(target.contains(1098.0, 100.0));
+    assert!(target.contains(800.0, 120.0));
+    // Over speaker icon or music trigger on the bar row.
+    assert!(target.contains(1560.0, 14.0));
+    assert!(target.contains(900.0, 14.0));
+    // Unrelated bar items, gap below panel, and Usage popup must not capture volume wheel.
+    assert!(!target.contains(300.0, 14.0));
+    assert!(!target.contains(800.0, 210.0));
+
+    let usage_open = VolumeWheelTarget {
+        panel: Some(Island::Usage),
+        volume_capsule: None,
+        ..target
+    };
+    assert!(!usage_open.contains(800.0, 120.0));
+    assert!(usage_open.contains(1560.0, 14.0));
 }

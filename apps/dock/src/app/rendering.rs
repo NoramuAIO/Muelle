@@ -110,11 +110,12 @@ impl App {
         if self.config.show_trash {
             entries.push(icon(recycle_bin::PARSING_NAME, Role::Trash, false));
         }
-        // Hiding fixed items can leave a section empty. Never leave loose dividers.
+        // Hiding fixed items can leave a section empty, or `dock.json` can disable separators.
+        let show_seps = self.detailed.dock.show_separators;
         let mut previous_separator = true;
         entries.retain(|entry| {
             let separator = entry.kind == ItemKind::Separator;
-            let keep = !separator || !previous_separator;
+            let keep = (!separator && true) || (show_seps && !previous_separator);
             previous_separator = separator;
             keep
         });
@@ -148,6 +149,22 @@ impl App {
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(center) = &self.notif_center {
+            center.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(cc) = &self.control_center {
+            cc.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(acc) = &self.accessory_widget {
+            acc.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(tab) = &self.alt_tab {
+            tab.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(view) = &self.task_view {
+            view.refresh_backdrops(&self.gfx)?;
+        }
+        self.refresh_start_menu_backdrop()?;
         Ok(())
     }
 
@@ -195,6 +212,26 @@ impl App {
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
             weather: self.config.weather,
+            corner_radius_bits: self.detailed.dock.corner_radius_px.to_bits(),
+            glass_opacity_bits: self.detailed.dock.glass_opacity.to_bits(),
+            hiding_bg: self
+                .config
+                .hides_automatically()
+                .then(|| {
+                    self.config
+                        .dock_hiding_background
+                        .as_deref()
+                        .and_then(muelle_config::Config::parse_hex_rgb)
+                        .map(|(r, g, b)| [r, g, b])
+                })
+                .flatten(),
+            hiding_opacity: self
+                .config
+                .hides_automatically()
+                .then_some(self.config.dock_hiding_opacity)
+                .flatten(),
+            magnification_range_bits: self.detailed.dock.magnification_range_px.to_bits(),
+            icon_gap_mult_bits: self.detailed.dock.icon_gap_multiplier.to_bits(),
             entries: self.current_entries(),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
@@ -224,12 +261,14 @@ impl App {
         let (gap, padding) = key.density.spacing();
         let mut metrics = Metrics {
             icon: key.icon_size as f32,
-            gap,
+            gap: gap * self.detailed.dock.icon_gap_multiplier.clamp(0.5, 2.0),
             padding,
             ..Metrics::DEFAULT
         }
         .scaled(scale);
-        let theme = Theme::new(key.look);
+        let theme = Theme::new(key.look)
+            .with_glass_opacity(self.detailed.dock.glass_opacity)
+            .with_hiding_style(key.hiding_bg.map(|[r, g, b]| (r, g, b)), key.hiding_opacity);
         let px = |logical: f32| (logical * scale).round();
         let screen = monitor.screen;
         let screen_width = (screen.right - screen.left) as f32;
@@ -254,9 +293,10 @@ impl App {
         // half its growth past each end, which would put the first icon
         // under the menu bar and the last off screen: room is kept for it.
         // It scales with the icons, so one ratio fits both exactly.
+        let mag_factor = (self.detailed.dock.magnification_range_px / 210.0).clamp(0.35, 2.0);
         let spread = if edge.is_vertical() {
             Magnifier {
-                range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+                range: RANGE_IN_ICONS * mag_factor * (metrics.icon + metrics.gap),
                 max_scale,
             }
             .max_growth()
@@ -284,11 +324,15 @@ impl App {
         );
 
         let magnifier = Magnifier {
-            range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
+            range: RANGE_IN_ICONS * mag_factor * (metrics.icon + metrics.gap),
             max_scale,
         };
 
-        let side_growth = (magnifier.max_growth() / 2.0).ceil();
+        let side_growth = (magnifier.max_growth() / 2.0).ceil().max(if key.weather {
+            crate::weather::extra_length(metrics.icon, edge, 1.25).ceil()
+        } else {
+            0.0
+        });
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
 
         // Position relative to the screen, not the work area; the work area
@@ -386,7 +430,7 @@ impl App {
                 }
             })
             .collect();
-        let scene = Scene::build(
+        let scene = Scene::build_with_radius(
             &self.gfx,
             &SceneInput {
                 layout: &dock,
@@ -396,6 +440,7 @@ impl App {
                 frame: window_frame,
                 remove_label: self.remove_label.as_ref(),
             },
+            self.detailed.dock.corner_radius_px,
         )?;
         let reorder = self.stage.as_ref().and_then(|previous| {
             // Do not interpolate between monitors or on a theme-only rebuild.
@@ -594,10 +639,21 @@ impl App {
             .flatten();
 
         let lift_of = |id: &str| {
-            self.bounces.get(id).map_or(0.0, |bounce| {
+            let bounce = self.bounces.get(id).map_or(0.0, |bounce| {
                 let elapsed = now.duration_since(bounce.start).as_secs_f32();
                 bounce::lift(elapsed, stage.icon * BOUNCE_HEIGHT)
-            })
+            });
+            let switch = self
+                .focus_switch
+                .as_ref()
+                .filter(|(active_id, _)| active_id == id)
+                .map_or(0.0, |(_, started)| {
+                    super::focus_switch_lift(
+                        now.saturating_duration_since(*started).as_secs_f32(),
+                        stage.icon,
+                    )
+                });
+            bounce.max(switch)
         };
         // A group bounces for any of its apps (opening, asking for attention).
         let lifts: Vec<f32> = self
@@ -608,7 +664,7 @@ impl App {
                     .members
                     .iter()
                     .map(|app| lift_of(app.as_str()))
-                    .fold(0.0, f32::max),
+                    .fold(entry.id.as_deref().map_or(0.0, lift_of), f32::max),
                 _ => entry.id.as_deref().map_or(0.0, lift_of),
             })
             .collect();
@@ -644,15 +700,28 @@ impl App {
         });
         let at_rest = self.amount.value == 0.0
             && self.bounces.is_empty()
+            && self.focus_switch.is_none()
             && self.slide.is_settled()
             && stage.reorder.is_none()
             && drag.is_none();
         let slide = self.slide.value * stage.slide_distance;
+        let weather_scale = if self.config.weather {
+            self.weather.hover_zoom.value.clamp(1.0, 1.25)
+        } else {
+            1.0
+        };
+        let extra_weather = if self.config.weather {
+            crate::weather::extra_length(stage.icon, stage.frame.edge, weather_scale)
+        } else {
+            0.0
+        };
+        let rest_right = state.right;
+        state.right += extra_weather;
         stage.weather_place = stage
             .key
             .weather
             .then(|| {
-                crate::weather::place(stage.frame, &stage.layout, stage.icon, state.right, slide)
+                crate::weather::place(stage.frame, &stage.layout, stage.icon, rest_right, slide)
             })
             .flatten();
         stage.scene.apply(&Frame {

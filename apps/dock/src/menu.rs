@@ -50,15 +50,15 @@ use windows::{
                 IDC_ARROW, KillTimer, LoadCursorW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
                 MSG, PostMessageW, PostQuitMessage, RegisterClassW, SPI_GETHIGHCONTRAST,
                 SPI_GETSCREENREADER, SW_SHOWNA, SWP_NOACTIVATE,
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow, SetTimer,
-                SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_CENTERALIGN,
-                TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-                TPM_TOPALIGN, TPM_VCENTERALIGN, TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx,
-                TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED,
-                WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-                WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-                WM_SYSKEYDOWN, WM_THEMECHANGED, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetTimer, SetWindowPos,
+                ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_LEFTALIGN,
+                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+                TPM_VCENTERALIGN, TRACK_POPUP_MENU_FLAGS, TrackPopupMenuEx, TranslateMessage,
+                WA_INACTIVE, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NULL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSKEYDOWN,
+                WM_THEMECHANGED, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -69,6 +69,7 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::{
     appearance::Look,
+    cursor::{HoverCursor, handle_set_cursor, set_zones},
     gfx::{Gfx, Ink, LabelBrush},
     scene::Theme,
 };
@@ -84,6 +85,11 @@ pub enum MenuItem {
     },
     /// The title of a section, such as a jump list's "Recent". Not selectable.
     Header(String),
+    /// Compact non-selectable title row with an optional small 16px app icon.
+    Title {
+        label: String,
+        icon: Option<IconImage>,
+    },
     Separator,
 }
 
@@ -298,10 +304,15 @@ impl Popup {
                     text_width = text_width.max(brush.width);
                     Some(brush)
                 }
+                MenuItem::Title { label, .. } => {
+                    let brush = gfx.text_brush_sized(label, scale, FONT, true, ink)?;
+                    text_width = text_width.max(brush.width);
+                    Some(brush)
+                }
                 _ => None,
             });
             labels.push(match item {
-                MenuItem::Separator | MenuItem::Header(_) => None,
+                MenuItem::Separator | MenuItem::Header(_) | MenuItem::Title { .. } => None,
                 MenuItem::Action { label, .. } => {
                     let (text, _) = strip_mnemonic(label);
                     let normal = gfx.text_brush_sized(&text, scale, FONT, false, ink)?;
@@ -311,10 +322,13 @@ impl Popup {
                 }
             });
         }
-        // Room for icons only when some row has one.
-        let has_icons = items
-            .iter()
-            .any(|item| matches!(item, MenuItem::Action { icon: Some(_), .. }));
+        // Room for icons when some action or title row has one.
+        let has_icons = items.iter().any(|item| {
+            matches!(
+                item,
+                MenuItem::Action { icon: Some(_), .. } | MenuItem::Title { icon: Some(_), .. }
+            )
+        });
         let text_left = px(if has_icons { ICON_TEXT_LEFT } else { TEXT_LEFT });
         let width = (text_width + text_left + px(TEXT_RIGHT)).max(px(MIN_WIDTH));
         let mut height = px(PAD_Y) * 2.0;
@@ -322,7 +336,7 @@ impl Popup {
             height += px(match item {
                 MenuItem::Separator => SEPARATOR,
                 MenuItem::Header(_) => HEADER,
-                MenuItem::Action { .. } => ROW,
+                MenuItem::Title { .. } | MenuItem::Action { .. } => ROW,
             });
         }
 
@@ -435,6 +449,48 @@ impl Popup {
                     });
                     top += row_height;
                 }
+                (MenuItem::Title { icon, .. }, _) => {
+                    let row_height = px(ROW);
+                    let group = c.CreateContainerVisual()?;
+                    let children = group.Children()?;
+                    let mut title_x = px(INSET) + px(7.0);
+                    if let Some(icon) = icon {
+                        let side = px(ICON);
+                        title_x = text_left.max(px(INSET) + px(ICON_LEFT) + side + px(8.0));
+                        if let Ok(brush) = gfx.icon_brush(icon, side as u32) {
+                            add_sprite(
+                                &children,
+                                brush.cast()?,
+                                px(INSET) + px(ICON_LEFT),
+                                top + ((row_height - side) / 2.0).round(),
+                                side,
+                                side,
+                            )?;
+                        }
+                    }
+                    if let Some(brush) = header {
+                        add_sprite(
+                            &children,
+                            brush.brush.cast()?,
+                            title_x,
+                            top + ((row_height - brush.height) / 2.0).round(),
+                            brush.width,
+                            brush.height,
+                        )?;
+                    }
+                    group.SetOpacity(0.92)?;
+                    layers.InsertAtTop(&group)?;
+                    rows.push(Row {
+                        command: None,
+                        enabled: false,
+                        mnemonic: None,
+                        top,
+                        height: row_height,
+                        normal: None,
+                        selected: None,
+                    });
+                    top += row_height;
+                }
                 (MenuItem::Header(_), _) => {
                     let row_height = px(HEADER);
                     if let Some(brush) = header {
@@ -533,6 +589,22 @@ impl Popup {
             SetTimer(Some(hwnd), FOCUS_TIMER, 250, None);
             previous
         };
+        let zones: Vec<(RECT, HoverCursor)> = rows
+            .iter()
+            .filter(|r| r.enabled)
+            .map(|r| {
+                (
+                    RECT {
+                        left: 0,
+                        top: r.top.round() as i32,
+                        right: width.round() as i32,
+                        bottom: (r.top + r.height).round() as i32,
+                    },
+                    HoverCursor::Hand,
+                )
+            })
+            .collect();
+        set_zones(hwnd, zones);
         Ok(Self {
             hwnd,
             owner,
@@ -747,6 +819,7 @@ impl Popup {
     }
 
     fn close(self) {
+        crate::cursor::clear(self.hwnd);
         // SAFETY: Our own window, destroyed once; the owner gets a message
         // so its loop notices the menu is gone, as with the native menu.
         unsafe {
@@ -867,9 +940,8 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             DISMISSED.store(true, Ordering::Relaxed)
         }
         WM_SETCURSOR => {
-            // SAFETY: The stock arrow cursor is owned by Windows.
-            if let Ok(arrow) = unsafe { LoadCursorW(None, IDC_ARROW) } {
-                unsafe { SetCursor(Some(arrow)) };
+            if let Some(res) = handle_set_cursor(hwnd, l) {
+                return res;
             }
             return LRESULT(1);
         }
@@ -987,6 +1059,12 @@ fn show_native(
                     MF_STRING | MF_GRAYED,
                     0,
                     &HSTRING::from(title.replace('&', "&&")),
+                ),
+                MenuItem::Title { label, .. } => AppendMenuW(
+                    menu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    &HSTRING::from(label.replace('&', "&&")),
                 ),
                 MenuItem::Action {
                     command,

@@ -15,6 +15,13 @@ fn length(icon: f32, edge: DockEdge) -> f32 {
     icon * if edge.is_vertical() { 2.2 } else { 4.6 }
 }
 
+/// Extra slot length consumed along the dock axis when hovering expands the
+/// weather pill.
+#[must_use]
+pub fn extra_length(icon: f32, edge: DockEdge, hover_scale: f32) -> f32 {
+    length(icon, edge) * (hover_scale.clamp(1.0, 1.25) - 1.0)
+}
+
 /// Reserve space before fitting/centering the Dock. No artificial app slot is
 /// inserted, so previews, pinning, keyboard selection and drag IDs stay intact.
 pub fn reserve(layout: &mut Layout, metrics: &Metrics, edge: DockEdge) {

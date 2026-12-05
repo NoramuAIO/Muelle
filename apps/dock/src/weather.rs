@@ -6,7 +6,7 @@ mod placement;
 #[path = "weather/text.rs"]
 pub mod text;
 pub use card::{Card, Key, Model};
-pub use placement::{Placement, place, reserve};
+pub use placement::{Placement, extra_length, place, reserve};
 
 #[path = "weather/popup.rs"]
 pub mod popup;

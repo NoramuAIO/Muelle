@@ -31,19 +31,19 @@ impl App {
         let index = self.hovered?;
         let entry = self.entries.get(index)?;
         let id = entry.id.as_deref()?;
-        let has_windows = match entry.role {
-            Role::App if entry.running => self
-                .windows
-                .iter()
-                .filter(|window| window.app_id == id)
-                .nth(0)
-                .is_some(),
+        let active = match entry.role {
+            Role::App if entry.running => {
+                let has_windows = self.windows.iter().any(|window| window.app_id == id);
+                has_windows
+                    || (self.config.dock_media_controls && self.app_media_session(id).is_some())
+            }
+            Role::App if self.config.dock_media_controls => self.app_media_session(id).is_some(),
             Role::Window => {
                 window_of(id).is_some_and(|hwnd| self.windows.iter().any(|w| w.hwnd == hwnd))
             }
             _ => false,
         };
-        has_windows.then_some((id, index))
+        active.then_some((id, index))
     }
 
     pub(super) fn aim_preview(&mut self) {
@@ -127,24 +127,52 @@ impl App {
         let rect = &state.rects[index];
         let anchor = stage.screen_rect(*rect);
         let windows = self.preview_windows(&candidate);
-        if windows.is_empty() {
+        let media = self.preview_media(&candidate);
+        if windows.is_empty() && media.is_none() {
             return Ok(());
         }
-        self.preview = Some(MultiWindowView::show(
+        let style = crate::multi_window_view::MediaCardStyle {
+            width_px: self.detailed.dock.media_card_width_px,
+            height_px: self.detailed.dock.media_card_height_px,
+            radius_px: self.detailed.dock.media_card_radius_px,
+        };
+        self.preview = Some(MultiWindowView::show_with_media_style(
             &self.gfx,
             candidate,
             windows,
+            media,
             &multi_window_view::Anchor {
                 icon: anchor,
                 screen: stage.key.screen,
                 edge: stage.frame.edge,
             },
             stage.scale,
-            Theme::new(stage.key.look),
+            Theme::new(stage.key.look).with_glass_opacity(self.detailed.dock.glass_opacity),
+            style,
         )?);
         // The view owns its animation and dismissal timer while it is open.
         self.render()?;
         Ok(())
+    }
+
+    pub(super) fn app_media_session(&self, id: &str) -> Option<crate::media::SessionInfo> {
+        if !self.config.dock_media_controls {
+            return None;
+        }
+        let watch = self.media.as_ref()?;
+        let sessions = watch.sessions_snapshot();
+        let name = self.names.get(id).map_or("", String::as_str);
+        crate::media::match_session(&sessions, id, name).cloned()
+    }
+
+    fn preview_media(&self, candidate: &str) -> Option<crate::media::SessionInfo> {
+        if !self.config.dock_media_controls {
+            return None;
+        }
+        let media_app_id = window_of(candidate)
+            .and_then(|hwnd| self.windows.iter().find(|w| w.hwnd == hwnd))
+            .map_or(candidate, |window| window.app_id.as_str());
+        self.app_media_session(media_app_id)
     }
 
     fn preview_windows(&self, id: &str) -> Vec<isize> {
@@ -161,16 +189,23 @@ impl App {
     }
 
     pub(super) fn sync_preview(&mut self) -> Result<()> {
-        let Some(view) = &self.preview else {
+        let Some(app_id) = self.preview.as_ref().map(|view| view.app_id.clone()) else {
             return Ok(());
         };
-        let windows = self.preview_windows(&view.app_id);
-        if windows.is_empty() {
+        let windows = self.preview_windows(&app_id);
+        let media = self.preview_media(&app_id);
+        if windows.is_empty() && media.is_none() {
             self.close_preview();
-        } else if !view.matches(&windows)
-            && let Some(view) = &mut self.preview
-        {
-            view.sync_windows(&self.gfx, windows)?;
+            return Ok(());
+        }
+        if let Some(view) = &mut self.preview {
+            if !view.matches(&windows) && !view.sync_windows(&self.gfx, windows)? {
+                self.close_preview();
+                return Ok(());
+            }
+            if !view.sync_media(&self.gfx, media)? {
+                self.close_preview();
+            }
         }
         Ok(())
     }

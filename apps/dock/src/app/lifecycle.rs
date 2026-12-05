@@ -36,10 +36,10 @@ use windows::{
                 EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
                 FindWindowW, GetMessageW, IDC_ARROW, KillTimer, LoadCursorW, MSG, PM_REMOVE,
                 PeekMessageW, PostMessageW, RegisterClassW, RegisterShellHookWindow,
-                RegisterWindowMessageW, SetTimer, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
-                WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_QUIT, WNDCLASSW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                RegisterWindowMessageW, SetTimer, TranslateMessage, WINDOW_EX_STYLE,
+                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_QUIT, WNDCLASSW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -127,6 +127,7 @@ pub(super) fn message_loop() {
                     if msg.message == WM_QUIT {
                         return;
                     }
+                    let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
                 with_app_then("animación", App::tick);
@@ -140,6 +141,7 @@ pub(super) fn message_loop() {
                     }
                     return;
                 }
+                let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
@@ -208,9 +210,21 @@ pub fn run() -> Result<()> {
         muelle_shell::log::line("inicio: configuración y servicios de Windows");
         muelle_config::migrate_legacy_folder();
         let config = load_config();
+        let configs_dir = muelle_config::default_configs_dir();
+        let detailed = muelle_config::DetailedConfigs::load_or_init_dir(
+            &configs_dir,
+            &muelle_config::DetailedConfigs::default(),
+            &config,
+        );
         strings::set_language(config.language);
         crate::appearance::set(config.appearance);
         crate::appearance::set_menu_bar(config.menu_bar_appearance);
+        crate::appearance::set_notification_center(config.notification_center_appearance);
+        crate::appearance::set_start_menu(config.start_menu_appearance);
+        crate::appearance::set_control_center(config.control_center_appearance);
+        crate::appearance::set_alt_tab(config.alt_tab_appearance);
+        crate::appearance::set_win_tab(config.win_tab_appearance);
+        crate::appearance::set_accessories(config.accessory_widget_appearance);
         let roster = roster_from(&config);
         let auto_hide = config.auto_hide;
         let slide_omega = config.dock_auto_hide_speed.omega();
@@ -235,6 +249,7 @@ pub fn run() -> Result<()> {
             taskbar_retry: false,
             taskbar_attempts: 0,
             fullscreen: false,
+            start_hidden: false,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -260,6 +275,9 @@ pub fn run() -> Result<()> {
             placeholder: None,
             remove_label: None,
             config,
+            configs_dir: configs_dir.clone(),
+            detailed,
+            configs_watch: None,
             slide: Spring::at(if auto_hide { 1.0 } else { 0.0 }, slide_omega),
             press: None,
             drag: None,
@@ -275,6 +293,9 @@ pub fn run() -> Result<()> {
             update_tried: None,
             follow: None,
             pointed: false,
+            pointed_cursor: Spring::at(0.0, super::POINTED_OMEGA),
+            last_active_app: None,
+            focus_switch: None,
             pending_drop: None,
             bounces: HashMap::new(),
             minimized: Vec::new(),
@@ -282,6 +303,22 @@ pub fn run() -> Result<()> {
             flights: Vec::new(),
             snapshots: Vec::new(),
             menubar: None,
+            media: None,
+            notif_center: None,
+            notif_state: muelle_shell::notifications::NotificationState::load(
+                &muelle_shell::notifications::NotificationState::default_path(),
+            ),
+            focus_timer: muelle_core::calendar::FocusTimer::new(),
+            start_menu: None,
+            start_apps: None,
+            start_icons: std::collections::HashMap::new(),
+            start_icons_loading: std::collections::HashSet::new(),
+            desktop_pin_aliases: HashMap::new(),
+            control_center: None,
+            accessory_widget: None,
+            alt_tab: None,
+            task_view: None,
+            winkey_hook: None,
             edge_watch: None,
             dock_display,
             names: HashMap::new(),
@@ -314,6 +351,8 @@ pub fn run() -> Result<()> {
             muelle_shell::dock_link::CONFIG_CHANGED,
         ));
         MAIN_WINDOW.store(visual.0 as isize, Ordering::Relaxed);
+        crate::notification_center::set_main_window(visual);
+        crate::start_menu::set_main_window(visual);
         // The dock inherits the "ignore Ctrl+C" attribute from its parent
         // (some tools enable it), so clear it to ensure Ctrl+C is handled.
         let _ = SetConsoleCtrlHandler(None, false);
@@ -422,6 +461,22 @@ pub fn run() -> Result<()> {
         // The day's greeting, or a new version's celebration; and again
         // after an unlock (see `on_session_change`).
         app.arm_welcome();
+        app.configs_watch = muelle_shell::config_watch::ConfigsWatch::start(
+            &app.configs_dir,
+            visual,
+            super::CONFIGS_CHANGED,
+        );
+        muelle_shell::winkey::configure_alt_tab(
+            super::ALT_TAB_KEY,
+            app.config.alt_tab_custom && app.detailed.alt_tab.custom_enabled,
+        );
+        muelle_shell::winkey::configure_win_tab(super::WIN_TAB_KEY, app.win_tab_active());
+        app.winkey_hook = muelle_shell::winkey::WinkeyHook::install(
+            visual,
+            crate::start_menu::TOGGLE_KEY,
+            app.config.start_menu_custom,
+        );
+        app.preload_start_menu();
         let _ = WTSRegisterSessionNotification(input, NOTIFY_FOR_THIS_SESSION);
         APP.set(Some(app));
     }
@@ -560,6 +615,16 @@ impl App {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.amount.step(dt);
         self.slide.step(dt);
+        self.weather.hover_zoom.step(dt);
+        if self.pointed && !self.hovering {
+            self.pointed_cursor.step(dt);
+            self.cursor = self.pointed_cursor.value;
+        }
+        if self.focus_switch.as_ref().is_some_and(|(_, started)| {
+            now.saturating_duration_since(*started) >= super::FOCUS_SWITCH_DURATION
+        }) {
+            self.focus_switch = None;
+        }
         self.last_frame = now;
         if self
             .moving_since
@@ -573,6 +638,11 @@ impl App {
             let until = bounce.until.unwrap_or(LAUNCH_BOUNCE_LIMIT);
             elapsed < until
         });
+        if self.focus_switch.as_ref().is_some_and(|(_, started)| {
+            now.saturating_duration_since(*started) >= super::FOCUS_SWITCH_DURATION
+        }) {
+            self.focus_switch = None;
+        }
         self.render()?;
         Ok(restore.map(|hwnd| Outside::Activate(vec![hwnd])))
     }
@@ -655,6 +725,9 @@ impl App {
     pub(super) fn is_animating(&self) -> bool {
         !self.amount.is_settled()
             || !self.slide.is_settled()
+            || !self.weather.hover_zoom.is_settled()
+            || (self.pointed && !self.pointed_cursor.is_settled())
+            || self.focus_switch.is_some()
             || self
                 .stage
                 .as_ref()

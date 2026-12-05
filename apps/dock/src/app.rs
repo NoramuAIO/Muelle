@@ -15,9 +15,11 @@
 //! registered as an AppBar, reserving a strip along its configured screen edge.
 
 mod activation;
+mod alt_tab;
 mod assets;
 mod companion;
 pub(crate) use companion::companion_poke;
+mod control_center;
 mod drag;
 mod events;
 mod feedback;
@@ -25,9 +27,12 @@ mod groups;
 mod input;
 mod lifecycle;
 mod menus;
+mod notifications;
 mod preferences;
 mod previews;
 mod rendering;
+mod start;
+mod task_view;
 mod visibility;
 mod weather;
 pub(crate) use weather::popup_signal as weather_popup_signal;
@@ -37,7 +42,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering},
     },
     thread,
@@ -48,6 +53,7 @@ use anyhow::Result;
 use muelle_config::{Config, DockDensity};
 use muelle_core::{
     attention::Attention,
+    calendar::FocusTimer,
     frame::{DockEdge, Frame as DockFrame},
     layout::{ItemKind, Layout, Rect},
     magnify::Magnifier,
@@ -57,7 +63,9 @@ use muelle_core::{
 use muelle_shell::{
     appbar::AppBar,
     end_task::PreparedEndTask,
-    jumplist, power,
+    jumplist,
+    notifications::NotificationState,
+    power,
     recycle_bin::BinWatch,
     tracker::{TrackedWindow, WindowTracker},
 };
@@ -81,11 +89,13 @@ use crate::{
     flight::{Flight, Snapshot},
     gfx::{Gfx, LabelBrush},
     group_view::{DragGhost, GroupView},
-    mascot,
+    mascot, media,
     menu::{self, MenuItem},
     menubar::MenuBar,
     multi_window_view::MultiWindowView,
+    notification_center::NotificationCenter,
     scene::Scene,
+    start_menu::StartMenu,
     thumbnails::Thumbnails,
 };
 
@@ -153,6 +163,15 @@ const APP_BADGES_CHANGED: u32 = WM_APP + 14;
 /// The dock's first frame is on screen: the menu bar can start (see
 /// `App::start_menu_bar`).
 const MENU_BAR_START: u32 = WM_APP + 15;
+/// Shared Windows media session list or active playback changed.
+const DOCK_MEDIA_CHANGED: u32 = WM_APP + 16;
+/// A detailed per-feature JSON file under `%APPDATA%\Muelle\configs\` changed on disk.
+const CONFIGS_CHANGED: u32 = WM_APP + 17;
+/// Low-level keyboard hook event driving custom Alt+Tab switcher.
+const ALT_TAB_KEY: u32 = WM_APP + 18;
+const WIN_TAB_KEY: u32 = WM_APP + 19;
+const CONFIGS_TIMER: usize = 25;
+const CONFIGS_DELAY_MS: u32 = 80;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -161,6 +180,11 @@ const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
 const RANGE_IN_ICONS: f32 = 3.0;
 /// Speed of magnification entry and exit (about 200 ms).
 const HOVER_OMEGA: f32 = 28.0;
+/// Angular frequency for gliding the Alt+Tab magnification wave between Dock icons.
+const POINTED_OMEGA: f32 = 22.0;
+/// Duration and peak relative lift of the smooth focus hop when switching apps via Alt+Tab.
+const FOCUS_SWITCH_DURATION: std::time::Duration = std::time::Duration::from_millis(320);
+const FOCUS_SWITCH_HEIGHT: f32 = 0.24;
 /// Bounce height as a fraction of the icon size.
 const BOUNCE_HEIGHT: f32 = 0.5;
 const LAUNCH_BOUNCE_LIMIT: f32 = 10.0;
@@ -411,6 +435,7 @@ pub(crate) enum Outside {
     Open(String),
     OpenStart,
     Activate(Vec<isize>),
+    ActivateSwitched(Vec<isize>),
     Minimize(Vec<isize>),
     EndTask(PreparedEndTask),
     Reveal(String),
@@ -447,6 +472,40 @@ pub(crate) enum Outside {
         program: String,
     },
     ShowDesktop,
+    ToggleNotificationCenter {
+        screen: RECT,
+        bar: RECT,
+    },
+    ToggleControlCenter {
+        screen: RECT,
+        bar: RECT,
+    },
+    ToggleAccessoryWidget {
+        screen: RECT,
+        anchor_x: i32,
+        bar_bottom: i32,
+        devices: Vec<muelle_shell::accessories::Device>,
+    },
+    TaskViewWindowMenu {
+        gfx: Gfx,
+        hwnd: isize,
+        anchor: POINT,
+        look: crate::appearance::Look,
+        desktops: Vec<muelle_shell::task_view::VirtualDesktopInfo>,
+        current_desktop_guid: Option<String>,
+    },
+    StartAppMenu {
+        gfx: Gfx,
+        app_id: String,
+        app_name: String,
+        app_icon: Option<muelle_shell::icons::IconImage>,
+        anchor: POINT,
+        look: crate::appearance::Look,
+        ctx_cfg: muelle_config::StartContextMenuConfig,
+        pins_enabled: bool,
+        is_pinned_start: bool,
+        is_pinned_dock: bool,
+    },
 }
 
 pub(crate) struct MenuRequest {
@@ -581,6 +640,12 @@ struct StageKey {
     max_scale: f32,
     indicators: bool,
     weather: bool,
+    corner_radius_bits: u32,
+    glass_opacity_bits: u32,
+    hiding_bg: Option<[u8; 3]>,
+    hiding_opacity: Option<u8>,
+    magnification_range_bits: u32,
+    icon_gap_mult_bits: u32,
     entries: Vec<Entry>,
 }
 
@@ -704,6 +769,7 @@ pub(crate) struct App {
     taskbar_retry: bool,
     taskbar_attempts: u8,
     fullscreen: bool,
+    start_hidden: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
     /// attention (see `App::peek_for_attention`).
@@ -743,6 +809,9 @@ pub(crate) struct App {
     placeholder: Option<CompositionSurfaceBrush>,
     remove_label: Option<LabelBrush>,
     config: Config,
+    configs_dir: std::path::PathBuf,
+    detailed: muelle_config::DetailedConfigs,
+    configs_watch: Option<muelle_shell::config_watch::ConfigsWatch>,
     /// 0 = shown, 1 = hidden (auto-hide).
     slide: Spring,
     press: Option<Press>,
@@ -769,6 +838,9 @@ pub(crate) struct App {
     follow: Option<SwitcherFollow>,
     /// The magnifier rests on the icon selected in Alt+Tab, not the pointer.
     pointed: bool,
+    pointed_cursor: Spring,
+    last_active_app: Option<String>,
+    focus_switch: Option<(String, Instant)>,
     pending_drop: Option<Outside>,
     bounces: HashMap<String, Bounce>,
     /// Minimized windows, in the order they were minimized.
@@ -779,6 +851,20 @@ pub(crate) struct App {
     /// What the windows minimized with the genie looked like, oldest first.
     snapshots: Vec<(isize, Snapshot)>,
     menubar: Option<MenuBar>,
+    media: Option<Arc<media::Watch>>,
+    notif_center: Option<NotificationCenter>,
+    notif_state: NotificationState,
+    focus_timer: FocusTimer,
+    start_menu: Option<StartMenu>,
+    start_apps: Option<Vec<muelle_shell::apps::AppEntry>>,
+    start_icons: HashMap<String, Arc<muelle_shell::icons::IconImage>>,
+    start_icons_loading: std::collections::HashSet<String>,
+    desktop_pin_aliases: HashMap<String, Option<String>>,
+    control_center: Option<crate::control_center::ControlCenter>,
+    accessory_widget: Option<crate::accessory_widget::AccessoryWidget>,
+    alt_tab: Option<crate::alt_tab::AltTabSwitcher>,
+    task_view: Option<crate::task_view::TaskView>,
+    winkey_hook: Option<muelle_shell::winkey::WinkeyHook>,
     edge_watch: Option<EdgeWatch>,
     /// The display a hiding dock was last brought to by resting the pointer
     /// on its edge, as its screen rectangle. Forgotten when the displays
@@ -824,6 +910,16 @@ pub(crate) struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+pub(super) fn focus_switch_lift(elapsed_secs: f32, icon_size: f32) -> f32 {
+    let duration = FOCUS_SWITCH_DURATION.as_secs_f32();
+    if duration <= 0.0 || elapsed_secs < 0.0 || elapsed_secs >= duration {
+        return 0.0;
+    }
+    let progress = (elapsed_secs / duration).clamp(0.0, 1.0);
+    let wave = (progress * std::f32::consts::PI).sin();
+    icon_size * FOCUS_SWITCH_HEIGHT * wave * wave
 }
 
 fn shorten(text: &str, max: usize) -> String {

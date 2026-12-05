@@ -72,6 +72,7 @@ impl Fixture {
             taskbar_retry: false,
             taskbar_attempts: 0,
             fullscreen: false,
+            start_hidden: false,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -97,6 +98,9 @@ impl Fixture {
             placeholder: None,
             remove_label: None,
             config,
+            configs_dir: muelle_config::default_configs_dir(),
+            detailed: muelle_config::DetailedConfigs::default(),
+            configs_watch: None,
             slide: Spring::at(0.0, 24.0),
             press: None,
             drag: None,
@@ -112,6 +116,9 @@ impl Fixture {
             update_tried: None,
             follow: None,
             pointed: false,
+            pointed_cursor: Spring::at(0.0, super::super::POINTED_OMEGA),
+            last_active_app: None,
+            focus_switch: None,
             pending_drop: None,
             bounces: HashMap::new(),
             minimized: Vec::new(),
@@ -119,6 +126,20 @@ impl Fixture {
             flights: Vec::new(),
             snapshots: Vec::new(),
             menubar: None,
+            media: None,
+            notif_center: None,
+            notif_state: Default::default(),
+            focus_timer: Default::default(),
+            start_menu: None,
+            start_apps: None,
+            start_icons: Default::default(),
+            start_icons_loading: Default::default(),
+            desktop_pin_aliases: HashMap::new(),
+            control_center: None,
+            accessory_widget: None,
+            alt_tab: None,
+            task_view: None,
+            winkey_hook: None,
             edge_watch: None,
             dock_display: None,
             names: HashMap::new(),
@@ -695,4 +716,12 @@ fn native_forecast_popup_holds_autohide_ignores_foreign_events_and_closes() -> R
         "closing the forecast releases the autohide hold"
     );
     Ok(())
+}
+
+#[test]
+fn native_start_key_keeps_dock_visible_and_follows_hiding_rules() {
+    assert!(!super::dock_should_hide(false, false, false, false));
+    assert!(!super::dock_should_hide(false, false, false, true));
+    assert!(super::dock_should_hide(false, true, true, false));
+    assert!(super::dock_should_hide(true, false, false, false));
 }

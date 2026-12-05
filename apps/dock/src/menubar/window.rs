@@ -8,11 +8,11 @@ use windows::Win32::{
     UI::{
         Input::KeyboardAndMouse::GetCapture,
         WindowsAndMessaging::{
-            CallNextHookEx, DefWindowProcW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MSLLHOOKSTRUCT,
-            PBT_POWERSETTINGCHANGE, PostMessageW, SetCursor, WM_ACTIVATE, WM_CAPTURECHANGED,
-            WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-            WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
-            WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_XBUTTONDOWN,
+            CallNextHookEx, DefWindowProcW, MA_NOACTIVATE, MSLLHOOKSTRUCT, PBT_POWERSETTINGCHANGE,
+            PostMessageW, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+            WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_XBUTTONDOWN,
         },
     },
 };
@@ -157,10 +157,8 @@ pub(super) unsafe extern "system" fn mirror_proc(
         VOLUME_CAPTURE_LOST if unsafe { GetCapture() } != hwnd => MirrorEvent::CaptureLost,
         WM_NCHITTEST => return hit_test(hwnd, msg, w, l),
         WM_SETCURSOR => {
-            // SAFETY: Keep the standard arrow throughout the bar.
-            if let Ok(arrow) = unsafe { LoadCursorW(None, IDC_ARROW) } {
-                unsafe { SetCursor(Some(arrow)) };
-                return LRESULT(1);
+            if let Some(res) = crate::cursor::handle_set_cursor(hwnd, l) {
+                return res;
             }
             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
         }
@@ -271,10 +269,8 @@ pub(super) unsafe extern "system" fn bar_proc(
             app::menu_bar_audio_changed();
         }
         WM_SETCURSOR => {
-            // SAFETY: Keep the standard arrow throughout the bar and popups.
-            if let Ok(arrow) = unsafe { LoadCursorW(None, IDC_ARROW) } {
-                unsafe { SetCursor(Some(arrow)) };
-                return LRESULT(1);
+            if let Some(res) = crate::cursor::handle_set_cursor(hwnd, l) {
+                return res;
             }
             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
         }

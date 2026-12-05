@@ -15,6 +15,7 @@ mod fr;
 mod hi;
 mod pt;
 mod ru;
+mod tr;
 mod zh;
 
 pub struct Strings {
@@ -65,6 +66,74 @@ pub struct Strings {
     pub jump_frequent: &'static str,
     pub jump_recent: &'static str,
     pub jump_tasks: &'static str,
+    pub notif_title: &'static str,
+    pub notif_clear_all: &'static str,
+    pub notif_dnd_on: &'static str,
+    pub notif_dnd_sub: &'static str,
+    pub notif_settings: &'static str,
+    pub notif_empty: &'static str,
+    pub focus_mins: &'static str,
+    pub focus_start: &'static str,
+    pub focus_pause: &'static str,
+    pub focus_resume: &'static str,
+    pub weekdays_short: [&'static str; 7],
+    pub weekdays_full: [&'static str; 7],
+    pub months: [&'static str; 12],
+    pub start_search_placeholder: &'static str,
+    pub start_pinned: &'static str,
+    pub start_all: &'static str,
+    pub start_no_results: &'static str,
+    pub start_view_grid: &'static str,
+    pub start_view_categories: &'static str,
+    pub start_cat_productivity: &'static str,
+    pub start_cat_developer: &'static str,
+    pub start_cat_creativity: &'static str,
+    pub start_cat_utilities: &'static str,
+    pub start_cat_other: &'static str,
+    pub start_cat_search: &'static str,
+    pub start_power_lock: &'static str,
+    pub start_power_sleep: &'static str,
+    pub start_power_restart: &'static str,
+    pub start_power_shutdown: &'static str,
+    pub ctx_open: &'static str,
+    pub ctx_run_as_admin: &'static str,
+    pub ctx_pin_start: &'static str,
+    pub ctx_unpin_start: &'static str,
+    pub ctx_pin_dock: &'static str,
+    pub ctx_unpin_dock: &'static str,
+    pub ctx_desktop_shortcut: &'static str,
+    pub ctx_uninstall: &'static str,
+    pub cc_title: &'static str,
+    pub cc_wifi: &'static str,
+    pub cc_bluetooth: &'static str,
+    pub cc_night_light: &'static str,
+    pub cc_energy_saver: &'static str,
+    pub cc_live_captions: &'static str,
+    pub cc_nearby_sharing: &'static str,
+    pub cc_project: &'static str,
+    pub cc_accessibility: &'static str,
+    pub cc_sound_output: &'static str,
+    pub cc_proj_internal: &'static str,
+    pub cc_proj_clone: &'static str,
+    pub cc_proj_extend: &'static str,
+    pub cc_proj_external: &'static str,
+    pub cc_proj_wireless: &'static str,
+    pub cc_acc_magnifier: &'static str,
+    pub cc_acc_narrator: &'static str,
+    pub cc_acc_color_filters: &'static str,
+    pub cc_acc_mono_audio: &'static str,
+    pub cc_acc_high_contrast: &'static str,
+    pub cc_acc_more: &'static str,
+    pub acc_title: &'static str,
+    pub acc_none: &'static str,
+    pub acc_low_battery: &'static str,
+    pub alt_tab_empty: &'static str,
+    pub task_view_title: &'static str,
+    pub task_view_desktop: &'static str,
+    pub task_view_new_desktop: &'static str,
+    pub task_view_search: &'static str,
+    pub task_view_empty: &'static str,
+    pub task_view_move_to: &'static str,
 }
 
 /// 0 = not chosen yet (follow Windows). Nonzero values identify static catalogs.
@@ -82,6 +151,7 @@ pub fn set_language(language: Language) {
         Language::Bn => UiLanguage::Bengali,
         Language::Pt => UiLanguage::Portuguese,
         Language::Ru => UiLanguage::Russian,
+        Language::Tr => UiLanguage::Turkish,
     };
     let stored = match chosen {
         UiLanguage::Spanish => 1,
@@ -93,6 +163,7 @@ pub fn set_language(language: Language) {
         UiLanguage::Bengali => 7,
         UiLanguage::Portuguese => 8,
         UiLanguage::Russian => 9,
+        UiLanguage::Turkish => 10,
     };
     LANGUAGE.store(stored, Ordering::Relaxed);
 }
@@ -117,6 +188,7 @@ pub fn text() -> &'static Strings {
         7 => &bn::TEXT,
         8 => &pt::TEXT,
         9 => &ru::TEXT,
+        10 => &tr::TEXT,
         _ => &en::TEXT,
     }
 }
@@ -133,6 +205,7 @@ pub fn language() -> Language {
         7 => Language::Bn,
         8 => Language::Pt,
         9 => Language::Ru,
+        10 => Language::Tr,
         _ => Language::En,
     }
 }

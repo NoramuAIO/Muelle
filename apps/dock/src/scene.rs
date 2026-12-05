@@ -68,6 +68,29 @@ const LENS_COATING: [(f32, Color); 5] = [
 ];
 
 impl Theme {
+    #[must_use]
+    pub fn with_glass_opacity(mut self, opacity: f32) -> Self {
+        let factor = opacity.clamp(0.2, 1.5);
+        self.tint.A = (f32::from(self.tint.A) * factor).round().clamp(16.0, 255.0) as u8;
+        self.panel_tint.A = (f32::from(self.panel_tint.A) * factor)
+            .round()
+            .clamp(16.0, 255.0) as u8;
+        self
+    }
+
+    #[must_use]
+    pub fn with_hiding_style(mut self, rgb: Option<(u8, u8, u8)>, opacity_pct: Option<u8>) -> Self {
+        if let Some((r, g, b)) = rgb {
+            self.tint.R = r;
+            self.tint.G = g;
+            self.tint.B = b;
+        }
+        if let Some(pct) = opacity_pct {
+            self.tint.A = ((f32::from(pct.min(100)) / 100.0) * 255.0).round() as u8;
+        }
+        self
+    }
+
     pub fn group_style(self) -> crate::gfx::GroupStyle {
         crate::gfx::GroupStyle {
             fill: self.tint,
@@ -1096,7 +1119,16 @@ impl Scene {
         Some(along - length / 2.0)
     }
 
+    #[cfg(test)]
     pub fn build(gfx: &Gfx, input: &SceneInput<'_>) -> Result<Self> {
+        Self::build_with_radius(gfx, input, 24.0)
+    }
+
+    pub fn build_with_radius(
+        gfx: &Gfx,
+        input: &SceneInput<'_>,
+        corner_radius_px: f32,
+    ) -> Result<Self> {
         let c = &gfx.compositor;
         let SceneInput {
             layout,
@@ -1105,7 +1137,7 @@ impl Scene {
             frame,
             ..
         } = *input;
-        let radius = layout.height * 0.36;
+        let radius = (corner_radius_px * scale).clamp(0.0, layout.height * 0.5);
 
         let root = c.CreateContainerVisual()?;
         root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;

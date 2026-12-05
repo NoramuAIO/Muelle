@@ -17,7 +17,7 @@ use windows::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-                HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassW,
+                HWND_TOPMOST, IDC_HAND, LoadCursorW, MA_NOACTIVATE, RegisterClassW,
                 SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
                 SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
@@ -44,14 +44,66 @@ pub struct Key {
 
 impl Key {
     pub fn visible_bounds(self) -> Option<RECT> {
-        let r = self.placement.bounds;
+        Self::intersect(self.placement.bounds, self.screen)
+    }
+    fn intersect(r: RECT, screen: RECT) -> Option<RECT> {
         let visible = RECT {
-            left: r.left.max(self.screen.left),
-            top: r.top.max(self.screen.top),
-            right: r.right.min(self.screen.right),
-            bottom: r.bottom.min(self.screen.bottom),
+            left: r.left.max(screen.left),
+            top: r.top.max(screen.top),
+            right: r.right.min(screen.right),
+            bottom: r.bottom.min(screen.bottom),
         };
         (visible.left < visible.right && visible.top < visible.bottom).then_some(visible)
+    }
+    #[cfg(test)]
+    pub(crate) fn scaled_bounds(bounds: RECT, scale: f32) -> RECT {
+        Self::scaled_bounds_anchored(bounds, scale, false)
+    }
+
+    pub(crate) fn scaled_bounds_anchored(bounds: RECT, scale: f32, anchor_left: bool) -> RECT {
+        if (scale - 1.0).abs() <= 0.0005 {
+            return bounds;
+        }
+        let w = (bounds.right - bounds.left) as f32;
+        let h = (bounds.bottom - bounds.top) as f32;
+        let nw = (w * scale).round() as i32;
+        let nh = (h * scale).round() as i32;
+        let left = if anchor_left {
+            bounds.left
+        } else {
+            bounds.left - (nw - (bounds.right - bounds.left)) / 2
+        };
+        let top = bounds.top - (nh - (bounds.bottom - bounds.top)) / 2;
+        RECT {
+            left,
+            top,
+            right: left + nw,
+            bottom: top + nh,
+        }
+    }
+
+    fn hover_bounds(key: Key, scale: f32) -> RECT {
+        let mut r =
+            Self::scaled_bounds_anchored(key.placement.bounds, scale, !key.placement.compact);
+        let sw = r.right - r.left;
+        let sh = r.bottom - r.top;
+        if r.right > key.screen.right {
+            r.right = key.screen.right;
+            r.left = (r.right - sw).max(key.screen.left);
+        }
+        if r.bottom > key.screen.bottom {
+            r.bottom = key.screen.bottom;
+            r.top = (r.bottom - sh).max(key.screen.top);
+        }
+        if r.left < key.screen.left {
+            r.left = key.screen.left;
+            r.right = (r.left + sw).min(key.screen.right);
+        }
+        if r.top < key.screen.top {
+            r.top = key.screen.top;
+            r.bottom = (r.top + sh).min(key.screen.bottom);
+        }
+        r
     }
     pub fn same_surface(self, other: Self) -> bool {
         let a = self.placement.bounds;
@@ -77,6 +129,8 @@ pub struct Card {
     hwnd: HWND,
     target: DesktopWindowTarget,
     pub key: Key,
+    hover_scale: f32,
+    applied_rect: RECT,
 }
 
 impl Card {
@@ -100,7 +154,13 @@ impl Card {
                 return Err(error.into());
             }
         };
-        let view = Self { hwnd, target, key };
+        let view = Self {
+            hwnd,
+            target,
+            key,
+            hover_scale: 1.0,
+            applied_rect: visible,
+        };
         view.target.SetRoot(&root)?;
         view.crop(key)?;
         view.caption(key, model)?;
@@ -115,7 +175,8 @@ impl Card {
             let previous = self.target.Root()?.cast()?;
             self.target.SetRoot(&surface(gfx, key, model)?)?;
             super::close_tree(&previous);
-            self.crop(key)?;
+            self.key = key;
+            self.apply_hover_transform()?;
         }
         if self.key.revision != key.revision
             || self.key.language != key.language
@@ -126,15 +187,45 @@ impl Card {
         self.reposition(key)
     }
 
+    /// Smoothly updates hover zoom (`1.0..=1.25`) around center via GPU Composition
+    /// without re-rasterizing text or art.
+    pub fn set_hover_scale(&mut self, scale: f32) -> Result<()> {
+        let clamped = scale.clamp(1.0, 1.3);
+        if (self.hover_scale - clamped).abs() <= 0.0005 {
+            return Ok(());
+        }
+        self.hover_scale = clamped;
+        self.apply_hover_transform()
+    }
+
     /// Only translate the retained window during the Dock's existing animation.
     pub fn reposition(&mut self, key: Key) -> Result<()> {
         if self.key.placement != key.placement || self.key.screen != key.screen {
-            let r = key
-                .visible_bounds()
-                .ok_or_else(|| anyhow::anyhow!("weather outside monitor"))?;
-            // Crop the actual HWND too: no transparent input area or pixels
-            // may slide onto a different monitor across this screen's edge.
-            self.crop(key)?;
+            self.key = key;
+            self.apply_hover_transform()?;
+        } else {
+            self.key = key;
+        }
+        Ok(())
+    }
+
+    fn apply_hover_transform(&mut self) -> Result<()> {
+        let full = self.key.placement.bounds;
+        let scaled = Key::hover_bounds(self.key, self.hover_scale);
+        let r = Key::intersect(scaled, self.key.screen)
+            .ok_or_else(|| anyhow::anyhow!("weather outside monitor"))?;
+        let base_w = (full.right - full.left).max(1) as f32;
+        let base_h = (full.bottom - full.top).max(1) as f32;
+        let root = self.target.Root()?;
+        root.SetCenterPoint(Vector3::new(base_w * 0.5, base_h * 0.5, 0.0))?;
+        root.SetScale(Vector3::new(self.hover_scale, self.hover_scale, 1.0))?;
+        root.SetOffset(Vector3::new(
+            (scaled.left - r.left) as f32 + base_w * (self.hover_scale - 1.0) * 0.5,
+            (scaled.top - r.top) as f32 + base_h * (self.hover_scale - 1.0) * 0.5,
+            0.0,
+        ))?;
+        if r != self.applied_rect {
+            self.applied_rect = r;
             unsafe {
                 SetWindowPos(
                     self.hwnd,
@@ -147,17 +238,18 @@ impl Card {
                 )?;
             }
         }
-        self.key = key;
         Ok(())
     }
     fn crop(&self, key: Key) -> Result<()> {
-        let visible = key
-            .visible_bounds()
-            .ok_or_else(|| anyhow::anyhow!("weather outside monitor"))?;
         let full = key.placement.bounds;
+        let scaled = Key::hover_bounds(key, self.hover_scale);
+        let visible = Key::intersect(scaled, key.screen)
+            .ok_or_else(|| anyhow::anyhow!("weather outside monitor"))?;
+        let base_w = (full.right - full.left).max(1) as f32;
+        let base_h = (full.bottom - full.top).max(1) as f32;
         self.target.Root()?.SetOffset(Vector3::new(
-            (full.left - visible.left) as f32,
-            (full.top - visible.top) as f32,
+            (scaled.left - visible.left) as f32 + base_w * (self.hover_scale - 1.0) * 0.5,
+            (scaled.top - visible.top) as f32 + base_h * (self.hover_scale - 1.0) * 0.5,
             0.0,
         ))?;
         Ok(())
@@ -224,6 +316,32 @@ impl Card {
             gfx.refresh_backdrops(&root.cast()?)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn weather_hover_scaled_bounds_expands_symmetrically_without_drift() {
+        let base = RECT {
+            left: 1000,
+            top: 900,
+            right: 1220,
+            bottom: 948,
+        };
+        assert_eq!(Key::scaled_bounds(base, 1.0), base);
+        let zoomed = Key::scaled_bounds(base, 1.1);
+        assert_eq!(zoomed.right - zoomed.left, 242);
+        assert_eq!(zoomed.bottom - zoomed.top, 53);
+        let center_base_x = (base.left + base.right) / 2;
+        let center_zoom_x = (zoomed.left + zoomed.right) / 2;
+        assert!((center_base_x - center_zoom_x).abs() <= 1);
+
+        let anchored = Key::scaled_bounds_anchored(base, 1.08, true);
+        assert_eq!(anchored.left, base.left);
+        assert!(anchored.right > base.right);
     }
 }
 
@@ -331,7 +449,7 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
         )?;
         let x = ((width - degrees.width) / 2.0).max(0.0);
         label(gfx, &root, degrees, x, 6.0 * u, 1.0)?;
-        let side = width * 1.1;
+        let side = width * 0.92;
         let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
         add(
             gfx,
@@ -371,15 +489,15 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             gfx.text_brush_fitted(&model.degrees, u, font, false, Ink::Light, 63.0 * u)?;
         let y = ((height - degrees.height) / 2.0).max(0.0);
         label(gfx, &root, degrees, degrees_x, y, 1.0)?;
-        // Art can bleed into the rounded right edge, as in the reference.
-        // It is clipped by the tile, never by the neighboring app's bounds.
-        let side = height * 1.22;
+        // Keep the weather icon safely inside the rounded right edge so subtle
+        // hover zoom never clips the cloud against the pill boundary.
+        let side = height * 1.0;
         let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
         add(
             gfx,
             &root,
             &icon,
-            width - side * 0.82,
+            width - side - 4.0 * u,
             (height - side) * 0.5,
             side,
             side,
@@ -465,7 +583,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         },
         WM_SETCURSOR => {
             unsafe {
-                if let Ok(cursor) = LoadCursorW(None, IDC_ARROW) {
+                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
                     SetCursor(Some(cursor));
                 }
             }
@@ -635,5 +753,26 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn weather_hover_scaled_bounds_expands_symmetrically_without_drift() {
+        let base = RECT {
+            left: 1000,
+            top: 900,
+            right: 1220,
+            bottom: 948,
+        };
+        assert_eq!(Key::scaled_bounds(base, 1.0), base);
+        let zoomed = Key::scaled_bounds(base, 1.1);
+        assert_eq!(zoomed.right - zoomed.left, 242);
+        assert_eq!(zoomed.bottom - zoomed.top, 53);
+        let center_base_x = (base.left + base.right) / 2;
+        let center_zoom_x = (zoomed.left + zoomed.right) / 2;
+        assert!((center_base_x - center_zoom_x).abs() <= 1);
+
+        let anchored = Key::scaled_bounds_anchored(base, 1.08, true);
+        assert_eq!(anchored.left, base.left);
+        assert!(anchored.right > base.right);
     }
 }

@@ -63,7 +63,6 @@ struct Pending {
     deadline: Option<Instant>,
 }
 
-#[derive(Default)]
 pub(super) struct State {
     service: Refresh,
     configured: Option<(
@@ -81,7 +80,8 @@ pub(super) struct State {
     network: Option<status::NetworkWatch>,
     online: bool,
     network_known: bool,
-    hovering: bool,
+    pub(super) hovering: bool,
+    pub(super) hover_zoom: muelle_core::spring::Spring,
     locked: bool,
     sleeping: bool,
     failed: bool,
@@ -92,6 +92,34 @@ pub(super) struct State {
     network_retry: Option<Instant>,
     popup_hour: Option<(u64, Instant)>,
     drawings_dirty: Cell<bool>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            service: Refresh::default(),
+            configured: None,
+            mailbox: Mailbox::default(),
+            router: Arc::default(),
+            card: None,
+            popup: None,
+            network: None,
+            online: false,
+            network_known: false,
+            hovering: false,
+            hover_zoom: muelle_core::spring::Spring::at(1.0, super::HOVER_OMEGA),
+            locked: false,
+            sleeping: false,
+            failed: false,
+            revision: 0,
+            due: None,
+            view_retry: None,
+            pending: None,
+            network_retry: None,
+            popup_hour: None,
+            drawings_dirty: Cell::default(),
+        }
+    }
 }
 
 pub(crate) fn signal(source: HWND, event: usize) {
@@ -130,6 +158,7 @@ impl App {
         self.weather.popup = None;
         self.weather.popup_hour = None;
         let hovered = std::mem::take(&mut self.weather.hovering);
+        self.weather.hover_zoom = muelle_core::spring::Spring::at(1.0, super::HOVER_OMEGA);
         self.weather.card = None;
         if released {
             self.queue_weather_graphics_trim();
@@ -243,13 +272,15 @@ impl App {
         // rasterize art or replace the Composition root.
         if let Some(view) = &mut self.weather.card
             && view.key.same_surface(key)
-            && let Err(error) = view.reposition(key)
         {
-            self.suspend_weather_view();
-            self.weather.view_retry = Some(now + Duration::from_secs(60));
-            crate::recovery::graphics_error(&error);
-            muelle_shell::log::line(&format!("posición del clima: {error:#}"));
-            self.arm_weather(self.weather.view_retry);
+            let _ = view.set_hover_scale(self.weather.hover_zoom.value);
+            if let Err(error) = view.reposition(key) {
+                self.suspend_weather_view();
+                self.weather.view_retry = Some(now + Duration::from_secs(60));
+                crate::recovery::graphics_error(&error);
+                muelle_shell::log::line(&format!("posición del clima: {error:#}"));
+                self.arm_weather(self.weather.view_retry);
+            }
             return;
         }
         let redraw = self
@@ -307,6 +338,11 @@ impl App {
             } else {
                 Card::new(&self.gfx, key, &model).map(|view| self.weather.card = Some(view))
             };
+            if let Some(view) = &mut self.weather.card
+                && let Err(error) = view.set_hover_scale(self.weather.hover_zoom.value)
+            {
+                muelle_shell::log::line(&format!("escala del clima: {error:#}"));
+            }
             if let Err(error) = result {
                 self.suspend_weather_view();
                 self.weather.view_retry = Some(now + Duration::from_secs(60));
@@ -551,10 +587,18 @@ impl App {
         }
         if event < 2 {
             self.weather.hovering = event == 1;
+            self.weather.hover_zoom.omega =
+                (4200.0 / self.detailed.dock.weather_hover_ms.max(40) as f32).clamp(8.0, 80.0);
+            self.weather.hover_zoom.target = if event == 1 {
+                self.detailed.dock.weather_hover_scale.clamp(1.0, 1.25)
+            } else {
+                1.0
+            };
             // Reordering, OLE drag and Alt+Tab keep their own hover controller.
             if self.drag.is_some() || self.drag_over || self.switching {
                 return Ok(None);
             }
+            self.last_frame = Instant::now();
             if event == 1
                 && (self.hovering
                     || self.pointed
@@ -569,10 +613,11 @@ impl App {
                 self.hovered = None;
                 self.amount.target = 0.0;
                 self.slide.target = 0.0;
-                self.last_frame = Instant::now();
                 self.close_preview();
                 self.place_windows()?;
                 self.render()?;
+            } else {
+                self.sync_weather();
             }
             if event == 1 {
                 // Closing an app preview can arm this timer: cancel it after

@@ -16,8 +16,107 @@ use windows_numerics::Vector3;
 use crate::gfx::Gfx;
 
 use super::{
-    Island, IslandAction, MenuBar, PROGRESS_TIMER, SeekGesture, Span, VOLUME_TIMER, VolumeTrack,
+    Action, Island, IslandAction, MenuBar, PANEL_GAP, PROGRESS_TIMER, SeekGesture, Span,
+    VOLUME_TIMER, VolumeTrack,
 };
+
+const VOLUME_WHEEL_UNITS_PER_STEP: i32 = 30;
+
+/// Area where mouse-wheel scrolling adjusts the system volume instead of
+/// passing through to background apps.
+pub(super) struct VolumeWheelTarget {
+    pub(super) bar_height: f32,
+    pub(super) panel: Option<Island>,
+    pub(super) panel_span: Span,
+    pub(super) panel_top: f32,
+    pub(super) panel_bottom: f32,
+    pub(super) volume_capsule: Option<(f32, f32, f32, f32)>,
+    pub(super) sound_zone: Option<(f32, f32)>,
+    pub(super) music_triggers: [Option<Span>; 2],
+}
+
+impl VolumeWheelTarget {
+    pub(super) fn contains(&self, x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() || y < 0.0 {
+            return false;
+        }
+        if let Some((left, top, right, bottom)) = self.volume_capsule
+            && x >= left
+            && x < right
+            && y >= top
+            && y < bottom
+        {
+            return true;
+        }
+        if matches!(self.panel, Some(Island::Music | Island::Volume))
+            && self.panel_span.width() > 0.0
+            && x >= self.panel_span.left
+            && x < self.panel_span.right
+            && y >= self.panel_top
+            && y < self.panel_bottom
+        {
+            return true;
+        }
+        if y < self.bar_height {
+            if let Some((left, right)) = self.sound_zone
+                && x >= left
+                && x < right
+            {
+                return true;
+            }
+            if self
+                .music_triggers
+                .iter()
+                .flatten()
+                .any(|span| x >= span.left && x < span.right)
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub(super) fn wheel_volume_step(accum: &mut i32, delta: i16) -> i32 {
+    if delta == 0 {
+        return 0;
+    }
+    if (*accum > 0 && delta < 0) || (*accum < 0 && delta > 0) {
+        *accum = 0;
+    }
+    *accum += i32::from(delta);
+    let steps = *accum / VOLUME_WHEEL_UNITS_PER_STEP;
+    *accum %= VOLUME_WHEEL_UNITS_PER_STEP;
+    steps
+}
+
+#[cfg(test)]
+pub(super) fn next_wheel_volume(current: u8, accum: &mut i32, delta: i16) -> Option<u8> {
+    next_wheel_volume_step(current, accum, delta, 1)
+}
+
+pub(super) fn next_wheel_volume_step(
+    current: u8,
+    accum: &mut i32,
+    delta: i16,
+    step_percent: u8,
+) -> Option<u8> {
+    let steps = wheel_volume_step(accum, delta);
+    if steps == 0 {
+        return None;
+    }
+    let step = i32::from(step_percent.clamp(1, 20));
+    Some((i32::from(current) + steps * step).clamp(0, 100) as u8)
+}
+
+fn volume_level(percent: u8) -> u8 {
+    match percent {
+        0 => 0,
+        1..=33 => 1,
+        34..=66 => 2,
+        _ => 3,
+    }
+}
 
 impl MenuBar {
     pub(super) fn sync_progress_watch(&mut self) {
@@ -201,6 +300,118 @@ impl MenuBar {
         }
         self.queue_volume(span, y);
         self.paint_volume_preview(gfx)
+    }
+
+    pub fn scroll_at(&mut self, gfx: &Gfx, point: POINT, delta: i16) -> Result<bool> {
+        if self.scroll_usage_at(point, delta)? {
+            return Ok(true);
+        }
+        self.scroll_volume_at(gfx, point, delta)
+    }
+
+    pub fn scroll_volume_at(&mut self, gfx: &Gfx, point: POINT, delta: i16) -> Result<bool> {
+        if !self.visible
+            || (self.auto_hide && !self.revealed)
+            || delta == 0
+            || self.volume_drag.is_some()
+        {
+            return Ok(false);
+        }
+        let Some(current) = self.status.volume else {
+            return Ok(false);
+        };
+        let (x, y) = (
+            (point.x - self.bounds.left) as f32,
+            (point.y - self.bounds.top) as f32,
+        );
+        if !self.volume_wheel_target().contains(x, y) {
+            return Ok(false);
+        }
+        let base = self
+            .volume_target
+            .or(self.pending_volume)
+            .unwrap_or(current.percent);
+        let Some(next) = next_wheel_volume_step(
+            base,
+            &mut self.volume_wheel_accum,
+            delta,
+            self.widgets.volume_wheel_step_percent,
+        ) else {
+            return Ok(true);
+        };
+        if next == base && (!current.muted || next == 0) {
+            return Ok(true);
+        }
+        self.set_wheel_volume(gfx, next)?;
+        Ok(true)
+    }
+
+    fn volume_wheel_target(&self) -> VolumeWheelTarget {
+        let scale = self.look.as_ref().map_or(1.0, |look| look.scale);
+        let px = |value: f32| (value * scale).round();
+        let bar_height = px(self.bar_height_logical());
+        let panel_top = bar_height + px(PANEL_GAP);
+        let panel_height = self
+            .look
+            .as_ref()
+            .map_or(0.0, |look| px(look.panel_height()));
+        let volume_capsule = self.volume_controls.as_ref().map(|controls| {
+            let g = controls.geometry;
+            (g.left, g.top, g.left + g.width, g.top + panel_height)
+        });
+        let sound_zone = self
+            .zones
+            .iter()
+            .find(|(_, _, action)| *action == Action::Sound)
+            .map(|&(left, right, _)| (left, right));
+        let mut music_triggers = [None, None];
+        for hit in &self.island_hits {
+            if matches!(
+                hit.action,
+                IslandAction::Toggle(Island::Music | Island::Volume)
+            ) {
+                let slot = if music_triggers[0].is_none() { 0 } else { 1 };
+                music_triggers[slot] = Some(Span {
+                    left: hit.bounds.0,
+                    right: hit.bounds.2,
+                });
+            }
+        }
+        VolumeWheelTarget {
+            bar_height,
+            panel: self.panel,
+            panel_span: self.panel_span,
+            panel_top,
+            panel_bottom: panel_top + panel_height,
+            volume_capsule,
+            sound_zone,
+            music_triggers,
+        }
+    }
+
+    fn set_wheel_volume(&mut self, gfx: &Gfx, percent: u8) -> Result<()> {
+        if let Some(controls) = &mut self.volume_controls {
+            controls.paint(gfx, percent)?;
+        }
+        if let Some(volume) = &mut self.status.volume {
+            volume.percent = percent;
+            volume.level = volume_level(percent);
+            if percent > 0 {
+                volume.muted = false;
+            }
+        }
+        if self.pending_volume == Some(percent) {
+            return Ok(());
+        }
+        let arm = self.pending_volume.is_none();
+        self.pending_volume = Some(percent);
+        if arm {
+            // At most 30 endpoint writes/second during fast scrolling; no idle timer.
+            unsafe {
+                SetTimer(Some(self.hwnd), VOLUME_TIMER, 33, None);
+            }
+        }
+        Ok(())
     }
 
     pub fn scroll_usage_at(&mut self, point: POINT, delta: i16) -> Result<bool> {

@@ -3,11 +3,11 @@
 use std::{sync::atomic::Ordering, time::Instant};
 
 use anyhow::Result;
-use muelle_core::bounce;
+use muelle_core::{bounce, spring::Spring};
 use muelle_shell::{
     launcher, status,
     system::{animations_enabled, set_window_transitions},
-    tracker,
+    tracker::{self, TrackedWindow},
 };
 use windows::Win32::{
     Foundation::{HWND, RECT},
@@ -23,8 +23,8 @@ use windows::Win32::{
 use crate::flight::{Flight, Placement as FlightPlacement};
 
 use super::{
-    App, HIDE_TIMER, LAST_FRONT, Outside, Role, SWITCHER_APPEAR, SWITCHER_ECHO, SWITCHER_POLL_MS,
-    SWITCHER_TIMER, SwitcherFollow,
+    App, Entry, HIDE_TIMER, LAST_FRONT, Outside, Role, SWITCHER_APPEAR, SWITCHER_ECHO,
+    SWITCHER_POLL_MS, SWITCHER_TIMER, SwitcherFollow,
     feedback::active_attention_window,
     preferences::{explorer_id, save_settings},
     window_id,
@@ -162,6 +162,63 @@ impl App {
             }
         }
         Some(Outside::Activate(windows))
+    }
+
+    pub(crate) fn activating_switched(&mut self, windows: Vec<isize>) -> Option<Outside> {
+        if self.start_restore_flight(&windows) {
+            return None;
+        }
+        for hwnd in &windows {
+            if self.minimized.contains(hwnd) {
+                set_window_transitions(*hwnd, true);
+                self.calmed.retain(|calmed| calmed != hwnd);
+            }
+        }
+        Some(Outside::ActivateSwitched(windows))
+    }
+
+    /// Resolves an icon image for an Alt+Tab / Win+Tab window entry by checking
+    /// Dock's loaded icons, Start Menu icons, disk/shell extraction, and live HWND icons.
+    pub(crate) fn resolve_switcher_icon(
+        &self,
+        hwnd: isize,
+        app_id: &str,
+    ) -> Option<std::sync::Arc<muelle_shell::icons::IconImage>> {
+        use std::sync::Arc;
+        if let Some(visual) = self.icons.peek(app_id, "") {
+            return Some(Arc::new(visual.icon.clone()));
+        }
+        if let Some(img) = self.start_icons.get(app_id) {
+            return Some(img.clone());
+        }
+        // Check Start Menu icons whose canonical desktop `.exe` resolves to `app_id`.
+        if let Some((key, img)) = self.start_icons.iter().find(|(k, _)| {
+            k.eq_ignore_ascii_case(app_id)
+                || self
+                    .desktop_pin_aliases
+                    .get(*k)
+                    .and_then(|opt| opt.as_deref())
+                    == Some(app_id)
+        }) {
+            let _ = key;
+            return Some(img.clone());
+        }
+        if !app_id.is_empty()
+            && let Some(img) = muelle_shell::apps::load_app_icon_cached(app_id, 32)
+        {
+            return Some(Arc::new(img));
+        }
+        muelle_shell::icons::window_icon(hwnd, 32).map(Arc::new)
+    }
+
+    fn canonical_desktop_alias(&mut self, id: &str) -> Option<String> {
+        if let Some(cached) = self.desktop_pin_aliases.get(id) {
+            return cached.clone();
+        }
+        let resolved = muelle_shell::pins::canonical_desktop_id(id);
+        self.desktop_pin_aliases
+            .insert(id.to_owned(), resolved.clone());
+        resolved
     }
 
     /// Flies out of the dock the window that activating `windows` would
@@ -362,11 +419,7 @@ impl App {
             .iter()
             .map(|window| window.hwnd)
             .collect();
-        let edge_open = self.windows.iter().any(|window| {
-            muelle_shell::browser_profiles::program(&window.app_id)
-                .is_some_and(|program| program.ends_with("\\msedge.exe"))
-        });
-        if order.len() < 2 || status::alt_tab_lists_more_than_windows(edge_open) {
+        if order.len() < 2 || status::alt_tab_uses_all_desktops() {
             return Ok(());
         }
         // Opened from the desktop or another unlisted window, the switcher
@@ -459,27 +512,12 @@ impl App {
             return Ok(());
         };
         let selected = follow.order[follow.index];
-        let window_entry = window_id(selected);
-        let app = self
-            .windows
-            .iter()
-            .find(|window| window.hwnd == selected)
-            .map(|window| window.app_id.clone());
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.id.as_deref() == Some(window_entry.as_str()))
-            .or_else(|| {
-                let app = app?;
-                self.entries
-                    .iter()
-                    .position(|entry| entry.role == Role::App && entry.id.as_ref() == Some(&app))
-                    .or_else(|| {
-                        self.entries
-                            .iter()
-                            .position(|entry| entry.members.contains(&app))
-                    })
-            });
+        self.point_dock_at_hwnd(selected)
+    }
+
+    /// Magnifies and tracks the dock icon corresponding to `hwnd` during Alt+Tab / Win+Tab navigation.
+    pub(super) fn point_dock_at_hwnd(&mut self, hwnd: isize) -> Result<()> {
+        let index = entry_index_for_window(&self.entries, &self.windows, hwnd);
         let (Some(index), Some(stage)) = (index, &self.stage) else {
             return self.stop_following();
         };
@@ -489,7 +527,24 @@ impl App {
         if self.hovering {
             return Ok(());
         }
-        self.cursor = slot.rect.x + slot.rect.width / 2.0;
+        let target = slot.rect.x + slot.rect.width / 2.0;
+        if !self.pointed {
+            let start = self
+                .last_active_app
+                .as_deref()
+                .and_then(|id| {
+                    self.entries
+                        .iter()
+                        .position(|entry| entry.id.as_deref() == Some(id))
+                })
+                .and_then(|idx| stage.layout.slots.get(idx))
+                .map_or(target, |active_slot| {
+                    active_slot.rect.x + active_slot.rect.width / 2.0
+                });
+            self.pointed_cursor = Spring::at(start, super::POINTED_OMEGA);
+            self.cursor = start;
+        }
+        self.pointed_cursor.target = target;
         self.pointed = true;
         self.amount.target = 1.0;
         self.last_frame = Instant::now();
@@ -531,6 +586,23 @@ impl App {
         self.calm_windows();
         let recent_before = self.roster.recent().to_vec();
         let mut refined = false;
+        // Deduplicate desktop apps pinned by `shell:AppsFolder\<AUMID>` or `.lnk`
+        // (such as Muelle's own `shell:AppsFolder\app.muelle.settings` -> `muelle-settings.exe`)
+        // so an open app lights its existing pinned icon instead of spawning a second slot.
+        let pinned_snapshot = self.roster.pinned().to_vec();
+        for pinned_id in pinned_snapshot {
+            if (pinned_id.starts_with("shell:AppsFolder\\")
+                || muelle_shell::tracker::is_shortcut(&pinned_id))
+                && let Some(canonical) = self.canonical_desktop_alias(&pinned_id)
+                && canonical != pinned_id
+            {
+                let did = self.roster.refine_pin(&pinned_id, &canonical);
+                if did {
+                    refined = true;
+                    let _ = self.roster.forget_recent(&pinned_id);
+                }
+            }
+        }
         for window in &self.windows {
             if let Some(profile) = muelle_shell::browser_profiles::Profile::parse(&window.app_id)
                 && profile.is_default()
@@ -622,14 +694,42 @@ impl App {
         // Refresh their order so the next dock activation selects the actual
         // most recently used window rather than a stale group leader.
         let attention_changed = self.read_windows();
+        let switched = self.track_foreground_switch(foreground);
         #[cfg(feature = "recover-browser-z-order")]
         tracker::recover_browser_z_order(&self.windows, foreground);
         self.update_fullscreen()?;
         if attention_changed {
             self.sync_badge_visuals()?;
+        }
+        if attention_changed || switched {
             self.render()?;
         }
         Ok(())
+    }
+
+    fn track_foreground_switch(&mut self, foreground: isize) -> bool {
+        if foreground == 0 {
+            return false;
+        }
+        let Some(next) = entry_index_for_window(&self.entries, &self.windows, foreground)
+            .and_then(|idx| self.entries[idx].id.clone())
+        else {
+            return false;
+        };
+        let switched = self
+            .last_active_app
+            .as_deref()
+            .is_some_and(|prev| prev != next)
+            && self.started
+            && !self.fullscreen
+            && animations_enabled()
+            && !self.bounces.contains_key(&next);
+        self.last_active_app = Some(next.clone());
+        if switched {
+            self.focus_switch = Some((next, Instant::now()));
+            self.last_frame = Instant::now();
+        }
+        switched
     }
 
     /// The hidden taskbar got the focus (see `taskbar::is_hidden`): it goes
@@ -684,9 +784,76 @@ impl App {
     }
 }
 
+pub(super) fn entry_index_for_window(
+    entries: &[Entry],
+    windows: &[TrackedWindow],
+    hwnd: isize,
+) -> Option<usize> {
+    let window_entry = window_id(hwnd);
+    let app = windows
+        .iter()
+        .find(|window| window.hwnd == hwnd)
+        .map(|window| window.app_id.as_str());
+    entries
+        .iter()
+        .position(|entry| entry.id.as_deref() == Some(window_entry.as_str()))
+        .or_else(|| {
+            let app = app?;
+            entries
+                .iter()
+                .position(|entry| entry.role == Role::App && entry.id.as_deref() == Some(app))
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .position(|entry| entry.members.iter().any(|member| member == app))
+                })
+        })
+}
+
 #[cfg(test)]
 mod switcher_tests {
-    use super::selection_after_closing;
+    use muelle_core::layout::ItemKind;
+
+    use super::{Entry, Role, TrackedWindow, entry_index_for_window, selection_after_closing};
+
+    #[test]
+    fn entry_index_for_window_and_focus_switch_lift_animate_smoothly() {
+        let entries = vec![
+            Entry {
+                kind: ItemKind::Icon,
+                id: Some("chrome.exe".into()),
+                role: Role::App,
+                running: true,
+                members: vec![],
+            },
+            Entry {
+                kind: ItemKind::Icon,
+                id: Some("group:dev".into()),
+                role: Role::Group,
+                running: true,
+                members: vec!["code.exe".into()],
+            },
+        ];
+        let windows = vec![
+            TrackedWindow {
+                hwnd: 101,
+                app_id: "chrome.exe".into(),
+                minimized: false,
+            },
+            TrackedWindow {
+                hwnd: 202,
+                app_id: "code.exe".into(),
+                minimized: false,
+            },
+        ];
+        assert_eq!(entry_index_for_window(&entries, &windows, 101), Some(0));
+        assert_eq!(entry_index_for_window(&entries, &windows, 202), Some(1));
+        assert_eq!(entry_index_for_window(&entries, &windows, 999), None);
+
+        assert_eq!(crate::app::focus_switch_lift(0.0, 48.0), 0.0);
+        assert!(crate::app::focus_switch_lift(0.16, 48.0) > 10.0);
+        assert_eq!(crate::app::focus_switch_lift(0.40, 48.0), 0.0);
+    }
 
     #[test]
     fn selection_after_closing_should_keep_its_place_in_the_list() {

@@ -1,6 +1,6 @@
 //! Persisted dock preferences, pinned apps and menu-bar coordination.
 
-use std::{env, path::Path};
+use std::{env, path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use muelle_config::{Config, DockGroup};
@@ -13,6 +13,7 @@ use muelle_shell::{
 
 use crate::{
     assets::fallback_name,
+    media,
     menubar::{MenuBar, MenuBarWidgets},
     strings,
 };
@@ -173,7 +174,7 @@ impl App {
             ..saved
         };
         if config == self.config {
-            return Ok(());
+            return self.detailed_configs_changed();
         }
         if config.weather_temperature_unit != self.config.weather_temperature_unit {
             let mut presentation = self.config.clone();
@@ -202,6 +203,12 @@ impl App {
         // The dock and the menu bar key their looks on it: `refresh` redraws both.
         crate::appearance::set(config.appearance);
         crate::appearance::set_menu_bar(config.menu_bar_appearance);
+        crate::appearance::set_notification_center(config.notification_center_appearance);
+        crate::appearance::set_start_menu(config.start_menu_appearance);
+        crate::appearance::set_control_center(config.control_center_appearance);
+        crate::appearance::set_alt_tab(config.alt_tab_appearance);
+        crate::appearance::set_win_tab(config.win_tab_appearance);
+        crate::appearance::set_accessories(config.accessory_widget_appearance);
         if !config.genie {
             self.restore_transitions();
             self.snapshots.clear();
@@ -218,6 +225,7 @@ impl App {
             && config.mascot_always_visible
             && !(self.config.mascot && self.config.mascot_always_visible);
         self.config = config;
+        self.detailed.sync_from_config(&self.config);
         if greet {
             self.greet_companion();
         }
@@ -234,9 +242,22 @@ impl App {
         }
         self.sync_thumbnails();
         self.apply_menu_bar_setting();
+        self.update_fullscreen()?;
+        self.sync_notification_center()?;
+        muelle_shell::winkey::set_enabled(self.config.start_menu_custom);
+        muelle_shell::winkey::set_alt_tab_enabled(
+            self.config.alt_tab_custom && self.detailed.alt_tab.custom_enabled,
+        );
+        muelle_shell::winkey::set_win_tab_enabled(self.win_tab_active());
+        self.sync_start_menu()?;
+        self.sync_control_center()?;
+        self.sync_accessory_widget()?;
+        self.sync_alt_tab()?;
+        self.sync_task_view()?;
         self.update_menu_bar_app()?;
         self.calm_windows();
         self.refresh()?;
+        self.sync_preview()?;
         if hiding_changed {
             // refresh has recomputed overlap for the new policy and geometry.
             self.hide_if_unused()?;
@@ -346,21 +367,53 @@ impl App {
 
     /// Hides the dock while the foreground window covers the entire screen and
     /// shows it again when it no longer does.
+    pub(super) fn sync_media_watch(&mut self) {
+        let needed =
+            self.config.dock_media_controls || (self.config.menu_bar && self.config.menu_bar_music);
+        if needed && self.media.is_none() {
+            self.media = media::Watch::start(self.visual, super::DOCK_MEDIA_CHANGED).map(Arc::new);
+        } else if !needed {
+            self.media = None;
+        }
+    }
+
     /// Creates or removes the menu bar to match the settings.
     pub(super) fn apply_menu_bar_setting(&mut self) {
+        self.sync_media_watch();
+        let bar_hides = self.config.menu_bar_auto_hide || self.config.menu_bar_smart_hide;
         let widgets = MenuBarWidgets {
             island_style: self.config.menu_bar_island_style,
             island_hover_expand: self.config.menu_bar_island_hover_expand,
             notifications: self.config.menu_bar_notifications,
             system_monitor: self.config.menu_bar_system_monitor,
+            height_px: self.detailed.menubar.height_px,
+            font_size_px: self.detailed.menubar.font_size_px,
+            item_gap_px: self.detailed.menubar.item_gap_px,
+            volume_wheel_step_percent: self.detailed.menubar.volume_wheel_step_percent,
+            clock_opens_notification_center: self.detailed.menubar.clock_opens_notification_center,
+            hiding_bg: bar_hides
+                .then(|| {
+                    self.config
+                        .menu_bar_hiding_background
+                        .as_deref()
+                        .and_then(muelle_config::Config::parse_hex_rgb)
+                        .map(|(r, g, b)| [r, g, b])
+                })
+                .flatten(),
+            hiding_opacity: bar_hides
+                .then_some(self.config.menu_bar_hiding_opacity)
+                .flatten(),
         };
         if !self.config.menu_bar {
             self.menubar = None;
+            if let Some(watch) = &self.media {
+                watch.set_secondary(None);
+            }
         } else if self.menubar.is_none() {
             self.menubar = MenuBar::create(
                 &self.gfx,
                 self.config.ai_usage,
-                self.config.menu_bar_music,
+                false,
                 self.config.menu_bar_auto_hide,
                 widgets,
             )
@@ -372,8 +425,15 @@ impl App {
             let applied = bar
                 .set_auto_hide(self.config.menu_bar_auto_hide)
                 .and_then(|()| bar.set_smart_hide(self.config.menu_bar_smart_hide))
+                .and_then(|()| bar.set_keep_windows_below(self.config.menu_bar_keep_windows_below))
                 .and_then(|()| bar.set_usage_enabled(&self.gfx, self.config.ai_usage))
-                .and_then(|()| bar.set_media_enabled(&self.gfx, self.config.menu_bar_music))
+                .and_then(|()| {
+                    bar.attach_media_watch(
+                        &self.gfx,
+                        self.config.menu_bar_music,
+                        self.media.clone(),
+                    )
+                })
                 .and_then(|()| bar.set_widgets(&self.gfx, widgets))
                 .and_then(|()| {
                     let covered = primary_monitor()

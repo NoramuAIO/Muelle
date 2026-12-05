@@ -5,7 +5,7 @@ use muelle_shell::{icons::IconImage, imagery};
 use std::{
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -138,7 +138,7 @@ fn timeline_age(updated: i64, now: SystemTime) -> Duration {
     Duration::from_secs_f64(ticks as f64 / 10_000_000.0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Previous,
     PlayPause,
@@ -165,6 +165,236 @@ pub struct Player {
     pub id: u64,
     pub name: String,
     pub playing: bool,
+}
+
+/// Snapshot of an individual Windows SMTC session for matching against dock items.
+#[derive(Clone, Default, PartialEq)]
+pub struct SessionInfo {
+    pub id: u64,
+    pub source_app_id: String,
+    pub name: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub previous: bool,
+    pub toggle: bool,
+    pub next: bool,
+    pub artwork: Option<Arc<IconImage>>,
+}
+
+impl SessionInfo {
+    /// Returns `true` when both snapshots show the same session, track labels, playback flags, and cover.
+    pub fn same_visual(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.title == other.title
+            && self.artist == other.artist
+            && self.playing == other.playing
+            && self.previous == other.previous
+            && self.toggle == other.toggle
+            && self.next == other.next
+            && match (&self.artwork, &other.artwork) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+fn strip_apps_folder(raw: &str) -> &str {
+    const PREFIX: &str = "shell:appsfolder\\";
+    let trimmed = raw.trim();
+    if trimmed.len() >= PREFIX.len() && trimmed[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        &trimmed[PREFIX.len()..]
+    } else {
+        trimmed
+    }
+}
+
+fn compact_alnum(raw: &str) -> String {
+    raw.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn exe_stem(raw: &str) -> String {
+    let clean = strip_apps_folder(raw);
+    let tail = clean.rsplit(['\\', '/']).next().unwrap_or(clean);
+    let without_ext = tail
+        .strip_suffix(".exe")
+        .or_else(|| tail.strip_suffix(".EXE"))
+        .unwrap_or(tail);
+    compact_alnum(without_ext)
+}
+
+fn crx_id(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    if let Some((_, rest)) = lower.split_once("._crx_") {
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if token.len() >= 8 {
+            return Some(token);
+        }
+    }
+    if let Some((_, rest)) = lower.split_once("--app-id=") {
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if token.len() >= 8 {
+            return Some(token);
+        }
+    }
+    None
+}
+
+fn alias_family(token: &str) -> Option<&'static str> {
+    const FAMILIES: &[(&str, &[&str])] = &[
+        ("spotify", &["spotify", "spotifyabspotifymusic"]),
+        ("applemusic", &["applemusic", "appleincapplemusicwin"]),
+        (
+            "youtubemusic",
+            &[
+                "youtubemusic",
+                "thchyoutubemusic",
+                "peardesktop",
+                "youtubemusicdesktop",
+            ],
+        ),
+        ("chrome", &["chrome", "googlechrome"]),
+        (
+            "msedge",
+            &["msedge", "microsoftedge", "microsoftmicrosoftedge"],
+        ),
+        ("brave", &["brave", "bravesoftwarebrave"]),
+        (
+            "firefox",
+            &[
+                "firefox",
+                "mozillafirefox",
+                "308046b0af4a39cb",
+                "6f193ccc56814779",
+                "e7cf176e110c211b",
+                "zen",
+                "librewolf",
+            ],
+        ),
+        ("opera", &["opera", "operasoftware", "operagx"]),
+        ("vivaldi", &["vivaldi"]),
+        ("arc", &["arc", "thebrowsercompanyarc"]),
+        ("cider", &["cider"]),
+        ("tidal", &["tidal"]),
+        ("deezer", &["deezer"]),
+        ("soundcloud", &["soundcloud"]),
+        ("vlc", &["vlc", "videolanvlc"]),
+        ("foobar2000", &["foobar2000"]),
+        ("musicbee", &["musicbee"]),
+        ("aimp", &["aimp"]),
+        (
+            "mediaplayer",
+            &[
+                "zunemusic",
+                "microsoftzunemusic",
+                "microsoftmediaplayer",
+                "mediaplayer",
+            ],
+        ),
+    ];
+    for &(family, members) in FAMILIES {
+        if members
+            .iter()
+            .any(|&member| token == member || token.starts_with(member))
+        {
+            return Some(family);
+        }
+    }
+    None
+}
+
+/// Finds the best active Windows SMTC media session matching a dock app entry.
+pub fn match_session<'a>(
+    sessions: &'a [SessionInfo],
+    app_id: &str,
+    app_name: &str,
+) -> Option<&'a SessionInfo> {
+    let clean_app = strip_apps_folder(app_id);
+    let app_stem = exe_stem(app_id);
+    let app_name_norm = compact_alnum(app_name);
+    let app_crx = crx_id(app_id);
+    let app_family = alias_family(&app_stem).or_else(|| alias_family(&app_name_norm));
+    let is_proxy = matches!(
+        app_stem.as_str(),
+        "chromeproxy" | "msedgeproxy" | "braveproxy"
+    );
+
+    let score = |session: &SessionInfo| -> u8 {
+        if !session.toggle && !session.previous && !session.next && session.title.is_empty() {
+            return 0;
+        }
+        let clean_src = strip_apps_folder(&session.source_app_id);
+        if !clean_app.is_empty() && clean_src.eq_ignore_ascii_case(clean_app) {
+            return 100;
+        }
+        if let (Some(a), Some(b)) = (&app_crx, crx_id(&session.source_app_id))
+            && a == &b
+        {
+            return 95;
+        }
+        let src_stem = exe_stem(&session.source_app_id);
+        let src_norm = compact_alnum(clean_src);
+        let src_name_norm = compact_alnum(&session.name);
+        if !is_proxy && !app_stem.is_empty() && !src_stem.is_empty() && app_stem == src_stem {
+            return 90;
+        }
+        if !is_proxy
+            && let Some(family) = app_family
+            && (alias_family(&src_stem) == Some(family)
+                || alias_family(&src_norm) == Some(family)
+                || alias_family(&src_name_norm) == Some(family))
+        {
+            return 85;
+        }
+        if app_name_norm.len() >= 3
+            && ((src_name_norm.len() >= 3
+                && (src_name_norm == app_name_norm
+                    || src_name_norm.contains(&app_name_norm)
+                    || app_name_norm.contains(&src_name_norm)))
+                || src_norm.contains(&app_name_norm))
+        {
+            return 75;
+        }
+        if is_proxy && app_name_norm.len() >= 3 {
+            let proxy_browser = match app_stem.as_str() {
+                "chromeproxy" => alias_family(&src_stem) == Some("chrome"),
+                "msedgeproxy" => alias_family(&src_stem) == Some("msedge"),
+                "braveproxy" => alias_family(&src_stem) == Some("brave"),
+                _ => false,
+            };
+            if proxy_browser
+                && (compact_alnum(&session.title).contains(&app_name_norm)
+                    || compact_alnum(&session.artist).contains(&app_name_norm)
+                    || src_name_norm.contains(&app_name_norm))
+            {
+                return 65;
+            }
+        }
+        0
+    };
+
+    sessions
+        .iter()
+        .filter_map(|session| {
+            let s = score(session);
+            (s > 0).then_some((s, session))
+        })
+        .max_by(|(sa, a), (sb, b)| {
+            sa.cmp(sb)
+                .then_with(|| a.playing.cmp(&b.playing))
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .map(|(_, session)| session)
 }
 
 impl Track {
@@ -285,11 +515,19 @@ impl Events {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CommandTarget {
+    Generation(u64),
+    Player(u64),
+}
+
 pub struct Watch {
     window: Arc<AtomicIsize>,
+    secondary: Arc<(AtomicIsize, AtomicU32)>,
     state: Arc<Mutex<Option<Track>>>,
+    sessions: Arc<Mutex<Vec<SessionInfo>>>,
     events: Events,
-    commands: SyncSender<(u64, Control)>,
+    commands: SyncSender<(CommandTarget, Control)>,
     seek: Arc<Mutex<SeekMailbox>>,
     progress: Arc<AtomicBool>,
     selection: Arc<Mutex<Option<(u64, u64)>>>,
@@ -308,7 +546,7 @@ struct SeekMailbox {
     completed: Option<(u64, bool)>,
 }
 struct Requests {
-    buttons: Receiver<(u64, Control)>,
+    buttons: Receiver<(CommandTarget, Control)>,
     seek: Arc<Mutex<SeekMailbox>>,
     selection: Arc<Mutex<Option<(u64, u64)>>>,
 }
@@ -320,7 +558,9 @@ impl Watch {
         let (commands, _requests) = mpsc::sync_channel(4);
         Self {
             window: Arc::new(AtomicIsize::new(0)),
+            secondary: Arc::new((AtomicIsize::new(0), AtomicU32::new(0))),
             state: Arc::new(Mutex::new(Some(track))),
+            sessions: Arc::new(Mutex::new(Vec::new())),
             events: Events {
                 wake,
                 dirty: Arc::new(AtomicU8::new(0)),
@@ -335,7 +575,9 @@ impl Watch {
 
     pub fn start(hwnd: HWND, message: u32) -> Option<Self> {
         let window = Arc::new(AtomicIsize::new(hwnd.0 as isize));
+        let secondary = Arc::new((AtomicIsize::new(0), AtomicU32::new(0)));
         let state = Arc::new(Mutex::new(None));
+        let sessions = Arc::new(Mutex::new(Vec::new()));
         let progress = Arc::new(AtomicBool::new(false));
         let (wake, inbox) = mpsc::sync_channel(1);
         let (commands, requests) = mpsc::sync_channel(4);
@@ -352,7 +594,13 @@ impl Watch {
             order: Arc::new(AtomicU64::new(0)),
         };
         {
-            let (window, state, events) = (window.clone(), state.clone(), events.clone());
+            let (window, secondary, state, sessions, events) = (
+                window.clone(),
+                secondary.clone(),
+                state.clone(),
+                sessions.clone(),
+                events.clone(),
+            );
             let progress = progress.clone();
             thread::Builder::new()
                 .name("muelle-media".into())
@@ -361,7 +609,8 @@ impl Watch {
                     // until all of the worker's WinRT objects have been dropped.
                     if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok() {
                         run(
-                            &window, message, &state, &events, &inbox, &requests, &progress,
+                            &window, message, &secondary, &state, &sessions, &events, &inbox,
+                            &requests, &progress,
                         );
                         unsafe { RoUninitialize() };
                     }
@@ -370,7 +619,9 @@ impl Watch {
         }
         Some(Self {
             window,
+            secondary,
             state,
+            sessions,
             events,
             commands,
             seek,
@@ -379,8 +630,27 @@ impl Watch {
         })
     }
 
+    pub fn set_secondary(&self, target: Option<(isize, u32)>) {
+        match target {
+            Some((hwnd, msg)) => {
+                self.secondary.1.store(msg, Ordering::Release);
+                self.secondary.0.store(hwnd, Ordering::Release);
+            }
+            None => {
+                self.secondary.0.store(0, Ordering::Release);
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> Option<Track> {
         self.state.lock().ok().and_then(|state| state.clone())
+    }
+
+    pub fn sessions_snapshot(&self) -> Vec<SessionInfo> {
+        self.sessions
+            .lock()
+            .map(|list| list.clone())
+            .unwrap_or_default()
     }
 
     pub fn select(&self, player: u64) {
@@ -399,8 +669,30 @@ impl Watch {
     }
 
     pub fn send(&self, track: &Track, control: Control) {
-        if self.commands.try_send((track.generation, control)).is_ok() {
+        if self
+            .commands
+            .try_send((CommandTarget::Generation(track.generation), control))
+            .is_ok()
+        {
             if matches!(control, Control::Previous | Control::Next)
+                && let Ok(mut mailbox) = self.seek.lock()
+            {
+                mailbox.pending = None;
+            }
+            self.events.mark(0);
+        }
+    }
+
+    pub fn send_player(&self, player_id: u64, control: Control) {
+        if self
+            .commands
+            .try_send((CommandTarget::Player(player_id), control))
+            .is_ok()
+        {
+            if matches!(control, Control::Previous | Control::Next)
+                && self
+                    .snapshot()
+                    .is_some_and(|track| track.player == player_id)
                 && let Ok(mut mailbox) = self.seek.lock()
             {
                 mailbox.pending = None;
@@ -477,6 +769,7 @@ fn complete_with_timeout<T: RuntimeType>(
 struct Current {
     session: Session,
     choice: Candidate,
+    source_app_id: String,
     name: String,
     dirty: Arc<AtomicU8>,
     playback_order: Arc<AtomicU64>,
@@ -493,19 +786,21 @@ impl Current {
     fn new(session: Session, id: u64, events: &Events) -> Self {
         let dirty = Arc::new(AtomicU8::new(TRACK | PLAYBACK));
         let playback_order = Arc::new(AtomicU64::new(0));
-        let name = session
+        let source_app_id = session
             .SourceAppUserModelId()
             .ok()
-            .map(|id| {
-                let id = id.to_string_lossy();
-                let parsing_name = if id.contains('!') {
-                    format!("shell:AppsFolder\\{id}")
-                } else {
-                    id
-                };
-                muelle_shell::names::display_name(&parsing_name)
-            })
+            .map(|id| id.to_string_lossy())
             .unwrap_or_default();
+        let name = if source_app_id.is_empty() {
+            String::new()
+        } else {
+            let parsing_name = if source_app_id.contains('!') {
+                format!("shell:AppsFolder\\{source_app_id}")
+            } else {
+                source_app_id.clone()
+            };
+            muelle_shell::names::display_name(&parsing_name)
+        };
         let track = events.clone();
         let playback = events.clone();
         let track_dirty = dirty.clone();
@@ -535,6 +830,7 @@ impl Current {
                 id,
                 ..Default::default()
             },
+            source_app_id,
             name,
             dirty,
             playback_order,
@@ -585,6 +881,34 @@ impl Current {
         } else if !enabled && let Some(token) = self.timeline_event.take() {
             let _ = self.session.RemoveTimelinePropertiesChanged(token);
         }
+    }
+
+    fn session_info(&self) -> Option<SessionInfo> {
+        let info = self.session.GetPlaybackInfo().ok()?;
+        let status = info.PlaybackStatus().ok()?;
+        if !matches!(status, Status::Playing | Status::Paused | Status::Changing) {
+            return None;
+        }
+        let playing = matches!(status, Status::Playing | Status::Changing);
+        let controls = info.Controls().ok()?;
+        Some(SessionInfo {
+            id: self.choice.id,
+            source_app_id: self.source_app_id.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            playing,
+            previous: controls.IsPreviousEnabled().unwrap_or(false),
+            next: controls.IsNextEnabled().unwrap_or(false),
+            toggle: controls.IsPlayPauseToggleEnabled().unwrap_or(false)
+                || if playing {
+                    controls.IsPauseEnabled()
+                } else {
+                    controls.IsPlayEnabled()
+                }
+                .unwrap_or(false),
+            artwork: self.artwork.clone(),
+        })
     }
 
     fn snapshot(&self, generation: u64, progress: bool) -> Option<Track> {
@@ -730,10 +1054,16 @@ fn session_is_live(manager: &Manager, session: &Session) -> bool {
         .is_ok_and(|sessions| sessions.into_iter().any(|candidate| &candidate == session))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Worker thread shared atomics and channels"
+)]
 fn run(
     window: &AtomicIsize,
     message: u32,
+    secondary: &(AtomicIsize, AtomicU32),
     state: &Mutex<Option<Track>>,
+    sessions_state: &Mutex<Vec<SessionInfo>>,
     events: &Events,
     inbox: &Receiver<()>,
     requests: &Requests,
@@ -836,33 +1166,68 @@ fn run(
                 playing: player.choice.playing,
             })
             .collect();
-        let mut current = players
-            .iter_mut()
-            .find(|player| Some(player.choice.id) == selected);
-        if let Some(active) = &mut current
-            && (switched || active.needs_track)
-        {
-            generation = generation.wrapping_add(1);
-            active.update_track();
-            active.needs_track = false;
+        for player in &mut players {
+            if player.needs_track {
+                if Some(player.choice.id) == selected {
+                    generation = generation.wrapping_add(1);
+                }
+                player.update_track();
+                player.needs_track = false;
+            } else if switched && Some(player.choice.id) == selected {
+                generation = generation.wrapping_add(1);
+            }
         }
+        let all_sessions: Vec<_> = players.iter().filter_map(Current::session_info).collect();
+        let current = players
+            .iter()
+            .find(|player| Some(player.choice.id) == selected);
         let latest = current
-            .as_ref()
             .and_then(|active| active.snapshot(generation, progress))
             .map(|mut track| {
                 track.players = available;
                 track
             });
-        if let Ok(mut snapshot) = state.lock()
-            && *snapshot != latest
-        {
-            *snapshot = latest;
-            drop(snapshot);
+        let sessions_changed = sessions_state
+            .lock()
+            .map(|mut list| {
+                if *list != all_sessions {
+                    *list = all_sessions;
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        let track_changed = state
+            .lock()
+            .map(|mut snapshot| {
+                if *snapshot != latest {
+                    *snapshot = latest;
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if track_changed || sessions_changed {
             let hwnd = window.load(Ordering::Acquire);
             if hwnd != 0 {
                 // SAFETY: The worker only posts a value to the live owner.
                 unsafe {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+                }
+            }
+            let sec_hwnd = secondary.0.load(Ordering::Acquire);
+            let sec_msg = secondary.1.load(Ordering::Acquire);
+            if sec_hwnd != 0 && sec_msg != 0 {
+                // SAFETY: The worker only posts a notification to the live secondary listener.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(sec_hwnd as *mut _)),
+                        sec_msg,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             }
         }
@@ -871,13 +1236,28 @@ fn run(
             if window.load(Ordering::Acquire) == 0 {
                 break;
             }
-            if target == generation
-                && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
-                && let Some(active) = &current
-                && session_is_live(&manager, &active.session)
-            {
-                active.command(control);
-                navigated |= matches!(control, Control::Previous | Control::Next);
+            match target {
+                CommandTarget::Generation(gen_id) => {
+                    if gen_id == generation
+                        && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
+                        && let Some(active) = current
+                        && session_is_live(&manager, &active.session)
+                    {
+                        active.command(control);
+                        navigated |= matches!(control, Control::Previous | Control::Next);
+                    }
+                }
+                CommandTarget::Player(player_id) => {
+                    if let Some(active) =
+                        players.iter().find(|player| player.choice.id == player_id)
+                        && session_is_live(&manager, &active.session)
+                    {
+                        active.command(control);
+                        if Some(player_id) == selected {
+                            navigated |= matches!(control, Control::Previous | Control::Next);
+                        }
+                    }
+                }
             }
         }
         let seek = requests
@@ -890,7 +1270,7 @@ fn run(
                 && !navigated
                 && seek.generation == generation
                 && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
-                && let Some(active) = &current
+                && let Some(active) = current
                 && session_is_live(&manager, &active.session)
             {
                 active.seek(seek.fraction)
@@ -1150,7 +1530,9 @@ mod native_probe {
         let (commands, _requests) = mpsc::sync_channel(4);
         let watch = Watch {
             window: Arc::new(AtomicIsize::new(0)),
+            secondary: Arc::new((AtomicIsize::new(0), AtomicU32::new(0))),
             state: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(Vec::new())),
             events: Events {
                 wake,
                 dirty: Arc::new(AtomicU8::new(0)),
@@ -1285,5 +1667,121 @@ mod native_probe {
         }
         assert!(connected);
         Ok(())
+    }
+
+    #[test]
+    fn session_match_supports_store_desktop_browsers_pwas_and_unofficial_players() {
+        let sessions = vec![
+            SessionInfo {
+                id: 1,
+                source_app_id: "Spotify.exe".into(),
+                name: "Spotify".into(),
+                title: "EFO - Gitme".into(),
+                artist: "EFO".into(),
+                playing: false,
+                previous: true,
+                toggle: true,
+                next: true,
+                artwork: None,
+            },
+            SessionInfo {
+                id: 2,
+                source_app_id: "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App".into(),
+                name: "Apple Music".into(),
+                title: "Track One".into(),
+                artist: "Artist".into(),
+                playing: true,
+                previous: true,
+                toggle: true,
+                next: true,
+                artwork: None,
+            },
+            SessionInfo {
+                id: 3,
+                source_app_id: "Chrome".into(),
+                name: "Google Chrome".into(),
+                title: "Lo-Fi Mix - YouTube Music".into(),
+                artist: "YouTube".into(),
+                playing: true,
+                previous: true,
+                toggle: true,
+                next: true,
+                artwork: None,
+            },
+            SessionInfo {
+                id: 4,
+                source_app_id: "308046B0AF4A39CB".into(),
+                name: "Firefox".into(),
+                title: "Podcast Episode 42".into(),
+                artist: "Host".into(),
+                playing: false,
+                previous: true,
+                toggle: true,
+                next: true,
+                artwork: None,
+            },
+            SessionInfo {
+                id: 5,
+                source_app_id: "com.github.th-ch.youtube-music".into(),
+                name: "YouTube Music".into(),
+                title: "Midnight City".into(),
+                artist: "M83".into(),
+                playing: true,
+                previous: true,
+                toggle: true,
+                next: true,
+                artwork: None,
+            },
+        ];
+
+        assert_eq!(
+            match_session(
+                &sessions,
+                r"C:\Users\u\AppData\Roaming\Spotify\Spotify.exe",
+                "Spotify"
+            )
+            .map(|s| s.id),
+            Some(1)
+        );
+        assert_eq!(
+            match_session(
+                &sessions,
+                r"shell:AppsFolder\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+                "Apple Music"
+            )
+            .map(|s| s.id),
+            Some(2)
+        );
+        assert_eq!(
+            match_session(
+                &sessions,
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                "Google Chrome"
+            )
+            .map(|s| s.id),
+            Some(3)
+        );
+        assert_eq!(
+            match_session(
+                &sessions,
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                "Mozilla Firefox"
+            )
+            .map(|s| s.id),
+            Some(4)
+        );
+        assert_eq!(
+            match_session(
+                &sessions,
+                r"C:\Users\u\AppData\Local\Programs\youtube-music\YouTube Music.exe",
+                "YouTube Music"
+            )
+            .map(|s| s.id),
+            Some(5)
+        );
+        assert_eq!(
+            match_session(&sessions, r"C:\Windows\notepad.exe", "Notepad").map(|s| s.id),
+            None
+        );
     }
 }

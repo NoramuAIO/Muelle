@@ -15,14 +15,15 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::{
     appearance,
+    cursor::{HoverCursor, set_zones as set_cursor_zones},
     gfx::{Gfx, Ink, LabelBrush},
     media,
     scene::Theme,
 };
 
 use super::{
-    Action, HEIGHT, HIT_SLOP, ISLAND_EXPANDED_WIDTH, ITEM_GAP, Island, IslandAction, IslandHit,
-    Look, MONITOR_COLUMN_GAP, MONITOR_FONT, MONITOR_TUCK, MenuBar, PANEL_GAP, PANEL_RADIUS,
+    Action, HIT_SLOP, ISLAND_EXPANDED_WIDTH, Island, IslandAction, IslandHit, Look,
+    MONITOR_COLUMN_GAP, MONITOR_FONT, MONITOR_TUCK, MenuBar, PANEL_GAP, PANEL_RADIUS,
     PANEL_SHADOW_MARGIN, SIDE_MARGIN, Span,
     controls::{volume_popover_layout, volume_span_under},
     glyph,
@@ -42,7 +43,12 @@ impl MenuBar {
         let scale = look.scale;
         let px = |logical: f32| (logical * scale).round();
         let screen = look.screen;
-        let (width, height) = ((screen.right - screen.left) as f32, px(HEIGHT));
+        let (width, height) = (
+            (screen.right - screen.left) as f32,
+            px(look.widgets.height_px),
+        );
+        let item_gap = look.widgets.item_gap_px;
+        let font_size = look.widgets.font_size_px;
         let panel_bottom = height + px(PANEL_GAP) + px(look.panel_height());
         let visual_height = if look.panel.is_some() {
             panel_bottom + px(PANEL_SHADOW_MARGIN)
@@ -64,6 +70,10 @@ impl MenuBar {
             light: look.light,
             glass: look.glass,
         })
+        .with_hiding_style(
+            look.widgets.hiding_bg.map(|[r, g, b]| (r, g, b)),
+            look.widgets.hiding_opacity,
+        )
         .fills(gfx)?;
         for brush in &fills {
             let fill = c.CreateSpriteVisual()?;
@@ -95,13 +105,14 @@ impl MenuBar {
         };
 
         self.zones.clear();
+        self.accessory_zones.clear();
         let mut left_end = px(SIDE_MARGIN);
         let slop = px(HIT_SLOP);
         if !look.app_name.is_empty() {
             let name = gfx.text_brush_fitted(
                 &look.app_name,
                 scale,
-                13.0,
+                font_size,
                 true,
                 ink,
                 px(220.0).min(width * 0.22),
@@ -126,7 +137,7 @@ impl MenuBar {
                 self.monitor_widths.1[column] = self.monitor_widths.1[column].max(widest);
             }
             let widths = self.monitor_widths.1;
-            let zone_left = left_end + px(ITEM_GAP);
+            let zone_left = left_end + px(item_gap);
             let mut left = zone_left;
             for column in 0..2 {
                 for (row, brush) in brushes[column * 2..column * 2 + 2].iter().enumerate() {
@@ -155,7 +166,7 @@ impl MenuBar {
             }
             self.zones
                 .push((zone_left - slop, left + slop, Action::SystemMonitor));
-            left_end = left + px(ITEM_GAP);
+            left_end = left + px(item_gap);
         }
 
         // Right side, from the edge inward.
@@ -171,7 +182,7 @@ impl MenuBar {
             ));
         }
         items.push((
-            gfx.text_brush(&look.clock, scale, false, ink)?,
+            gfx.text_brush_sized(&look.clock, scale, font_size, false, ink)?,
             Action::Clock,
         ));
         items.push((gfx.control_center_brush(scale, ink)?, Action::QuickSettings));
@@ -224,7 +235,13 @@ impl MenuBar {
             if status.battery_percentage {
                 battery_label = Some((
                     items.len(),
-                    gfx.text_brush(&format!("{}%", battery.percent), scale, false, ink)?,
+                    gfx.text_brush_sized(
+                        &format!("{}%", battery.percent),
+                        scale,
+                        font_size,
+                        false,
+                        ink,
+                    )?,
                 ));
             }
             items.push((
@@ -237,10 +254,15 @@ impl MenuBar {
             let value = device
                 .percent
                 .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
-            accessory_labels.push((items.len(), gfx.text_brush(&value, scale, false, ink)?));
+            accessory_labels.push((
+                items.len(),
+                gfx.text_brush_sized(&value, scale, font_size, false, ink)?,
+            ));
             let icon = match device.kind {
                 AccessoryKind::Mouse => glyph::MOUSE,
+                AccessoryKind::Keyboard => glyph::KEYBOARD,
                 AccessoryKind::Headset => glyph::HEADSET,
+                AccessoryKind::Gamepad => glyph::GAMEPAD,
             };
             items.push((symbol(&[(icon, 1.0)])?, Action::AccessoryIndicator));
         }
@@ -288,11 +310,13 @@ impl MenuBar {
                 speaker = Some((left, left + item.width));
             }
             // The battery icon and its percentage form one control.
-            // Accessory readings are passive status indicators, not controls.
-            if *action != Action::AccessoryIndicator {
+            // Accessory indicators track separately so `zones` controls stay unchanged.
+            if *action == Action::AccessoryIndicator {
+                self.accessory_zones.push((left - slop, zone_right + slop));
+            } else {
                 self.zones.push((left - slop, zone_right + slop, *action));
             }
-            right = left - px(ITEM_GAP);
+            right = left - px(item_gap);
         }
 
         self.island_hits.clear();
@@ -415,6 +439,54 @@ impl MenuBar {
                 speaker: span(speaker_left, speaker_right),
             }),
         );
+        let mut cursor_zones = Vec::new();
+        let bh_i = height as i32;
+        for &(l, r, _) in &self.zones {
+            cursor_zones.push((
+                RECT {
+                    left: l.round() as i32,
+                    top: 0,
+                    right: r.round() as i32,
+                    bottom: bh_i,
+                },
+                HoverCursor::Hand,
+            ));
+        }
+        for &(l, r) in &self.accessory_zones {
+            cursor_zones.push((
+                RECT {
+                    left: l.round() as i32,
+                    top: 0,
+                    right: r.round() as i32,
+                    bottom: bh_i,
+                },
+                HoverCursor::Hand,
+            ));
+        }
+        if self.triggers_span.width() > 0.0 {
+            cursor_zones.push((
+                RECT {
+                    left: self.triggers_span.left.round() as i32,
+                    top: 0,
+                    right: self.triggers_span.right.round() as i32,
+                    bottom: bh_i,
+                },
+                HoverCursor::Hand,
+            ));
+        }
+        for hit in &self.island_hits {
+            let (l, t, r, b) = hit.bounds;
+            cursor_zones.push((
+                RECT {
+                    left: l.round() as i32,
+                    top: t.round() as i32,
+                    right: r.round() as i32,
+                    bottom: b.round() as i32,
+                },
+                HoverCursor::Hand,
+            ));
+        }
+        set_cursor_zones(self.hwnd, cursor_zones);
         self.place()
     }
 

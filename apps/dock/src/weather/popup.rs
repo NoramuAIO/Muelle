@@ -378,7 +378,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         WM_CHAR => return LRESULT(0),
         WM_SETCURSOR => {
             unsafe {
-                if let Ok(cursor) = LoadCursorW(None, IDC_ARROW) {
+                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
                     SetCursor(Some(cursor));
                 }
             }

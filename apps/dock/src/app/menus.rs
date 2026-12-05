@@ -39,8 +39,21 @@ pub(super) fn run_outside(outside: Outside) {
     match outside {
         Outside::Open(id) => submit(ShellAction::Open { id }),
         Outside::OpenWeatherSettings => submit(ShellAction::WeatherSettings),
-        Outside::OpenStart => launcher::open_start_menu(),
+        Outside::OpenStart => {
+            let mut custom = false;
+            with_app("menú inicio", |app| {
+                custom = app.config.start_menu_custom;
+                if custom {
+                    app.toggle_start_menu()?;
+                }
+                Ok(())
+            });
+            if !custom {
+                launcher::open_start_menu();
+            }
+        }
         Outside::Activate(windows) => launcher::activate(&windows),
+        Outside::ActivateSwitched(windows) => launcher::activate_switched(&windows),
         Outside::Minimize(windows) => launcher::minimize(&windows),
         Outside::Reveal(path) => submit(ShellAction::Reveal { path }),
         Outside::OpenWith(app, files) => submit(ShellAction::OpenWith { app, files }),
@@ -58,6 +71,173 @@ pub(super) fn run_outside(outside: Outside) {
         Outside::QuitDock => request_quit(),
         Outside::OpenAsAdmin(id) => submit(ShellAction::OpenAsAdmin { id }),
         Outside::ShowDesktop => launcher::show_desktop(),
+        Outside::ToggleNotificationCenter { screen, bar } => {
+            with_app("centro de notificaciones", |app| {
+                app.toggle_notification_center(screen, bar)
+            });
+        }
+        Outside::ToggleControlCenter { screen, bar } => {
+            with_app("centro de control", |app| {
+                app.toggle_control_center(screen, bar)
+            });
+        }
+        Outside::ToggleAccessoryWidget {
+            screen,
+            anchor_x,
+            bar_bottom,
+            devices,
+        } => {
+            with_app("dispositivos inalámbricos", |app| {
+                app.toggle_accessory_widget(screen, anchor_x, bar_bottom, devices)
+            });
+        }
+        Outside::StartAppMenu {
+            gfx,
+            app_id,
+            app_name,
+            app_icon,
+            anchor,
+            look,
+            ctx_cfg,
+            pins_enabled,
+            is_pinned_start,
+            is_pinned_dock,
+        } => {
+            const ACT_OPEN: u32 = 1;
+            const ACT_ADMIN: u32 = 2;
+            const ACT_PIN_START: u32 = 3;
+            const ACT_PIN_DOCK: u32 = 4;
+            const ACT_SHORTCUT: u32 = 5;
+            const ACT_UNINSTALL: u32 = 6;
+
+            let t = strings::text();
+            let mut items = Vec::new();
+            items.push(MenuItem::Title {
+                label: app_name.clone(),
+                icon: app_icon,
+            });
+            let has_actions = ctx_cfg.open
+                || ctx_cfg.run_as_admin
+                || (ctx_cfg.pin_to_start && pins_enabled)
+                || ctx_cfg.pin_to_dock
+                || ctx_cfg.create_desktop_shortcut
+                || ctx_cfg.uninstall;
+            if has_actions {
+                items.push(MenuItem::Separator);
+            }
+            if ctx_cfg.open {
+                items.push(MenuItem::action(ACT_OPEN, t.ctx_open));
+            }
+            if ctx_cfg.run_as_admin {
+                items.push(MenuItem::action(ACT_ADMIN, t.ctx_run_as_admin));
+            }
+            let has_launch = ctx_cfg.open || ctx_cfg.run_as_admin;
+            if has_launch
+                && ((ctx_cfg.pin_to_start && pins_enabled)
+                    || ctx_cfg.pin_to_dock
+                    || ctx_cfg.create_desktop_shortcut)
+            {
+                items.push(MenuItem::Separator);
+            }
+            if ctx_cfg.pin_to_start && pins_enabled {
+                items.push(MenuItem::action(
+                    ACT_PIN_START,
+                    if is_pinned_start {
+                        t.ctx_unpin_start
+                    } else {
+                        t.ctx_pin_start
+                    },
+                ));
+            }
+            if ctx_cfg.pin_to_dock {
+                items.push(MenuItem::action(
+                    ACT_PIN_DOCK,
+                    if is_pinned_dock {
+                        t.ctx_unpin_dock
+                    } else {
+                        t.ctx_pin_dock
+                    },
+                ));
+            }
+            if ctx_cfg.create_desktop_shortcut {
+                items.push(MenuItem::action(ACT_SHORTCUT, t.ctx_desktop_shortcut));
+            }
+            if ctx_cfg.uninstall {
+                if !items.is_empty() {
+                    items.push(MenuItem::Separator);
+                }
+                items.push(MenuItem::action(ACT_UNINSTALL, t.ctx_uninstall));
+            }
+            if items.is_empty() {
+                return;
+            }
+
+            crate::start_menu::CONTEXT_MENU_OPEN.store(true, Ordering::Release);
+            let owner = main_window();
+            let chosen = menu::show(&gfx, owner, &items, anchor, look, menu::Placement::Below);
+            crate::start_menu::CONTEXT_MENU_OPEN.store(false, Ordering::Release);
+            match chosen {
+                Some(ACT_OPEN) => {
+                    with_app("cerrar inicio", |app| {
+                        app.start_menu = None;
+                        app.hide_if_unused()
+                    });
+                    submit(ShellAction::Open { id: app_id });
+                }
+                Some(ACT_ADMIN) => {
+                    with_app("cerrar inicio", |app| {
+                        app.start_menu = None;
+                        app.hide_if_unused()
+                    });
+                    submit(ShellAction::OpenAsAdmin { id: app_id });
+                }
+                Some(ACT_PIN_START) => {
+                    with_app("fijar en inicio", |app| app.toggle_start_pin(&app_id));
+                }
+                Some(ACT_PIN_DOCK) => {
+                    let dock_id = muelle_shell::pins::canonical_desktop_id(&app_id)
+                        .unwrap_or_else(|| app_id.clone());
+                    let mut unpin_outside = None;
+                    with_app("fijar en dock", |app| {
+                        unpin_outside = app.toggle_dock_pin(&dock_id)?;
+                        if app.config.start_menu_pinned.is_none() {
+                            app.sync_start_menu()?;
+                        }
+                        Ok(())
+                    });
+                    if let Some(Outside::UnpinFromTaskbar(id)) = unpin_outside {
+                        submit(ShellAction::Unpin { id });
+                    }
+                }
+                Some(ACT_SHORTCUT) => {
+                    thread::Builder::new()
+                        .name("muelle-desktop-lnk".into())
+                        .spawn(move || {
+                            if let Err(err) =
+                                muelle_shell::pins::create_desktop_shortcut(&app_id, &app_name)
+                            {
+                                eprintln!("muelle: acceso directo: {err}");
+                            }
+                        })
+                        .ok();
+                }
+                Some(ACT_UNINSTALL) => {
+                    with_app("cerrar inicio", |app| {
+                        app.start_menu = None;
+                        app.hide_if_unused()
+                    });
+                    thread::Builder::new()
+                        .name("muelle-uninstall".into())
+                        .spawn(move || {
+                            if let Err(err) = muelle_shell::apps::uninstall_app(&app_id) {
+                                eprintln!("muelle: desinstalar: {err}");
+                            }
+                        })
+                        .ok();
+                }
+                None | Some(_) => {}
+            }
+        }
         Outside::UnpinFromTaskbar(id) => submit(ShellAction::Unpin { id }),
         Outside::OpenJump { target, program } => submit(ShellAction::OpenJump { target, program }),
         Outside::OpenSettings => {
@@ -132,6 +312,75 @@ pub(super) fn run_outside(outside: Outside) {
                 });
             if started.is_err() {
                 shell_work::notify_end_task_failed();
+            }
+        }
+        Outside::TaskViewWindowMenu {
+            gfx,
+            hwnd,
+            anchor,
+            look,
+            desktops,
+            current_desktop_guid,
+        } => {
+            const TV_SWITCH: u32 = 1;
+            const TV_CLOSE: u32 = 2;
+            const TV_MOVE_BASE: u32 = 100;
+
+            let t = strings::text();
+            let mut items = vec![MenuItem::action(TV_SWITCH, t.ctx_open)];
+            if !desktops.is_empty() {
+                items.push(MenuItem::Separator);
+                for (i, d) in desktops.iter().enumerate() {
+                    let same = current_desktop_guid
+                        .as_deref()
+                        .is_some_and(|g| g.eq_ignore_ascii_case(&d.guid));
+                    items.push(MenuItem::Action {
+                        command: TV_MOVE_BASE + i as u32,
+                        label: format!("{} {}", t.task_view_move_to, d.name),
+                        checked: same,
+                        enabled: true,
+                        icon: None,
+                    });
+                }
+            }
+            items.push(MenuItem::Separator);
+            items.push(MenuItem::action(TV_CLOSE, t.close_window));
+
+            crate::task_view::CONTEXT_MENU_OPEN.store(true, Ordering::Release);
+            let owner = main_window();
+            let chosen = menu::show(&gfx, owner, &items, anchor, look, menu::Placement::Below);
+            crate::task_view::CONTEXT_MENU_OPEN.store(false, Ordering::Release);
+
+            match chosen {
+                Some(TV_SWITCH) => {
+                    with_app("task view select", |app| {
+                        let outside = app.activating_switched(vec![hwnd]);
+                        if let Some(Outside::ActivateSwitched(hwnds)) = &outside {
+                            launcher::activate_switched(hwnds);
+                        }
+                        app.task_view = None;
+                        let _ = app.stop_following();
+                        app.hide_if_unused()
+                    });
+                }
+                Some(TV_CLOSE) => {
+                    muelle_shell::tracker::request_close_window(hwnd);
+                    with_app("task view refresh", |app| {
+                        if let Some(view) = &mut app.task_view {
+                            view.remove_hwnd(&app.gfx, hwnd)?;
+                        }
+                        Ok(())
+                    });
+                }
+                Some(cmd) if cmd >= TV_MOVE_BASE => {
+                    let idx = (cmd - TV_MOVE_BASE) as usize;
+                    if let Some(d) = desktops.get(idx)
+                        && muelle_shell::task_view::move_window_to_desktop(hwnd, &d.guid).is_ok()
+                    {
+                        with_app("task view refresh", |app| app.refresh_task_view());
+                    }
+                }
+                _ => {}
             }
         }
         Outside::Menu(request) => {
@@ -245,8 +494,7 @@ impl App {
         if self.menu_open {
             return Ok(None);
         }
-        self.close_preview();
-        self.close_group_view();
+        self.dismiss_floating_panels(false);
         if self.pointer_at_click()?.is_none() {
             return Ok(None);
         }
@@ -553,25 +801,7 @@ impl App {
                 }
                 Some(Outside::Open(id))
             }
-            CMD_TOGGLE_PIN => {
-                // Unpinning here also unpins on the Windows taskbar, as there is
-                // only one taskbar for the user. Pinning cannot go the other way.
-                let on_taskbar = self
-                    .config
-                    .taskbar_pins
-                    .as_ref()
-                    .is_some_and(|pins| pins.contains(&id));
-                let unpinning = self.roster.is_pinned(&id);
-                if unpinning {
-                    self.roster.unpin(&id);
-                    pins::forget_shortcut(&id);
-                } else {
-                    self.roster.pin(&id);
-                }
-                save_settings(&self.roster, &self.config);
-                self.refresh()?;
-                (unpinning && on_taskbar).then_some(Outside::UnpinFromTaskbar(id))
-            }
+            CMD_TOGGLE_PIN => self.toggle_dock_pin(&id)?,
             CMD_RUN_AS_ADMIN => Some(Outside::OpenAsAdmin(id)),
             CMD_REVEAL => Some(Outside::Reveal(id)),
             CMD_QUIT_APP => {
@@ -597,5 +827,25 @@ impl App {
                     .and_then(|&hwnd| self.activating(vec![hwnd]))
             }
         })
+    }
+
+    pub(super) fn toggle_dock_pin(&mut self, id: &str) -> Result<Option<Outside>> {
+        // Unpinning here also unpins on the Windows taskbar, as there is
+        // only one taskbar for the user. Pinning cannot go the other way.
+        let on_taskbar = self
+            .config
+            .taskbar_pins
+            .as_ref()
+            .is_some_and(|pins| pins.iter().any(|pin| pin == id));
+        let unpinning = self.roster.is_pinned(id);
+        if unpinning {
+            self.roster.unpin(id);
+            pins::forget_shortcut(id);
+        } else {
+            self.roster.pin(id);
+        }
+        save_settings(&self.roster, &self.config);
+        self.refresh()?;
+        Ok((unpinning && on_taskbar).then(|| Outside::UnpinFromTaskbar(id.to_owned())))
     }
 }

@@ -18,8 +18,8 @@ use windows::Win32::{
             SetTimer, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
             WM_DWMCOLORIZATIONCOLORCHANGED, WM_INITMENUPOPUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
             WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-            WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK,
-            WTS_SESSION_UNLOCK,
+            WM_SETCURSOR, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_WTSSESSION_CHANGE,
+            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -27,8 +27,9 @@ use windows::Win32::{
 use crate::{edge_watch, folder_menu, multi_window_view::MultiWindowAction};
 
 use super::{
-    APP_BADGES_CHANGED, APPBAR_CALLBACK, ASSETS_DELAY_MS, ASSETS_READY, ASSETS_TIMER, App,
-    BIN_CHANGED, BIN_DELAY_MS, BIN_STATE, BIN_TIMER, BREAK_TIMER, CONFIG_CHANGED, DOCK_MOVED,
+    ALT_TAB_KEY, APP_BADGES_CHANGED, APPBAR_CALLBACK, ASSETS_DELAY_MS, ASSETS_READY, ASSETS_TIMER,
+    App, BIN_CHANGED, BIN_DELAY_MS, BIN_STATE, BIN_TIMER, BREAK_TIMER, CONFIG_CHANGED,
+    CONFIGS_CHANGED, CONFIGS_DELAY_MS, CONFIGS_TIMER, DOCK_MEDIA_CHANGED, DOCK_MOVED,
     DRAG_CANCELLED, DRAG_TIMER, DROP_RUN, EDGE_TIMER, FULLSCREEN_TIMER, HEALTH_CHECK, HIDE_TIMER,
     HSHELL_FLASH, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_RUDEAPPACTIVATED, HSHELL_WINDOWACTIVATED,
     HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER, MENU_BAR_START, Outside,
@@ -36,7 +37,7 @@ use super::{
     PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK,
     SPI_SETWORKAREA, SPRING_TIMER, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED,
     TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER,
-    UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
+    UPDATE_TIMER, WELCOME_TIMER, WIN_TAB_KEY, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -107,10 +108,17 @@ pub(super) unsafe extern "system" fn on_win_event(
     } else if event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED {
         // Shows the windows of the virtual desktop in front, as the Windows
         // taskbar does. A desktop switch cloaks many windows at once; the
-        // timer turns the burst into one re-read.
+        // timer turns the burst into one re-read. Also rechecks native Start /
+        // Search overlap because Windows cloaks/uncloaks those hosts on toggle.
         // SAFETY: A timer on our own window.
         unsafe {
             SetTimer(Some(main_window()), SYNC_TIMER, SYNC_DELAY_MS, None);
+            SetTimer(
+                Some(main_window()),
+                super::FULLSCREEN_TIMER,
+                SYNC_DELAY_MS,
+                None,
+            );
         }
     }
 }
@@ -130,6 +138,15 @@ pub(super) fn with_app_value<T: Default>(
 
 pub fn menu_bar_clicked(x: f32, y: f32) {
     with_app_then("barra superior", |app| {
+        app.start_menu = None;
+        let _ = app.hide_if_unused();
+        let custom_nc = app.config.menu_bar_notification_center;
+        let custom_cc = app.config.menu_bar_control_center
+            && app.detailed.control_center.enabled
+            && app.detailed.menubar.replace_quick_settings;
+        let acc_popup = app.config.accessory_widget_on_click
+            && app.detailed.accessories.open_widget_on_click
+            && app.detailed.menubar.accessory_click_opens_widget;
         if let Some(bar) = &mut app.menubar {
             if let Some(anchor) = bar.input_switcher_anchor(x, y) {
                 bar.dismiss_island(&app.gfx)?;
@@ -137,6 +154,32 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
                     gfx: app.gfx.clone(),
                     anchor,
                     look: crate::appearance::menu_bar(),
+                }));
+            }
+            if acc_popup
+                && let Some((screen, anchor_x, bar_bottom)) = bar.accessory_widget_anchor(x, y)
+            {
+                let devices = bar.all_accessory_devices();
+                bar.dismiss_island(&app.gfx)?;
+                return Ok(Some(Outside::ToggleAccessoryWidget {
+                    screen,
+                    anchor_x,
+                    bar_bottom,
+                    devices,
+                }));
+            }
+            if custom_cc && let Some((screen, bar_bounds)) = bar.control_center_anchor(x, y) {
+                bar.dismiss_island(&app.gfx)?;
+                return Ok(Some(Outside::ToggleControlCenter {
+                    screen,
+                    bar: bar_bounds,
+                }));
+            }
+            if custom_nc && let Some((screen, bar_bounds)) = bar.notification_center_anchor(x, y) {
+                bar.dismiss_island(&app.gfx)?;
+                return Ok(Some(Outside::ToggleNotificationCenter {
+                    screen,
+                    bar: bar_bounds,
                 }));
             }
             bar.click(&app.gfx, x, y)?;
@@ -168,8 +211,21 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
     use crate::menubar::MirrorEvent;
     let mut used = false;
     with_app_then("barra superior en otra pantalla", |app| {
+        app.start_menu = None;
+        let _ = app.hide_if_unused();
         let menu_open = app.menu_open;
+        let custom_nc = app.config.menu_bar_notification_center;
+        let custom_cc = app.config.menu_bar_control_center
+            && app.detailed.control_center.enabled
+            && app.detailed.menubar.replace_quick_settings;
+        let acc_popup = app.config.accessory_widget_on_click
+            && app.detailed.accessories.open_widget_on_click
+            && app.detailed.menubar.accessory_click_opens_widget;
         let gfx = app.gfx.clone();
+        let primary_devices = app
+            .menubar
+            .as_ref()
+            .map_or_else(Vec::new, |bar| bar.all_accessory_devices());
         let Some(primary) = app.menubar.as_mut() else {
             return Ok(None);
         };
@@ -196,6 +252,36 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                                 look: crate::appearance::menu_bar(),
                             }));
                         }
+                        if acc_popup
+                            && let Some((screen, anchor_x, bar_bottom)) =
+                                bar.accessory_widget_anchor(x, y)
+                        {
+                            bar.dismiss_island(&gfx)?;
+                            return Ok(Some(Outside::ToggleAccessoryWidget {
+                                screen,
+                                anchor_x,
+                                bar_bottom,
+                                devices: primary_devices.clone(),
+                            }));
+                        }
+                        if custom_cc
+                            && let Some((screen, bar_bounds)) = bar.control_center_anchor(x, y)
+                        {
+                            bar.dismiss_island(&gfx)?;
+                            return Ok(Some(Outside::ToggleControlCenter {
+                                screen,
+                                bar: bar_bounds,
+                            }));
+                        }
+                        if custom_nc
+                            && let Some((screen, bar_bounds)) = bar.notification_center_anchor(x, y)
+                        {
+                            bar.dismiss_island(&gfx)?;
+                            return Ok(Some(Outside::ToggleNotificationCenter {
+                                screen,
+                                bar: bar_bounds,
+                            }));
+                        }
                         bar.click(&gfx, x, y)?;
                     }
                 }
@@ -210,7 +296,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::IslandHover => {}
                 MirrorEvent::FinishHide(epoch) => bar.finish_hide(&gfx, epoch)?,
                 MirrorEvent::FinishPanelClose(epoch) => bar.finish_panel_close(&gfx, epoch)?,
-                MirrorEvent::Scroll(point, delta) => used = bar.scroll_usage_at(point, delta)?,
+                MirrorEvent::Scroll(point, delta) => used = bar.scroll_at(&gfx, point, delta)?,
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
                 MirrorEvent::ProgressTick => bar.progress_tick(&gfx)?,
                 MirrorEvent::Dismiss => bar.dismiss_island(&gfx)?,
@@ -234,8 +320,8 @@ pub fn menu_bar_slider_press(x: f32, y: f32) {
 }
 
 pub fn menu_bar_scrolled(point: POINT, delta: i16) -> bool {
-    with_app_value("desplazar uso de IA", |app| match &mut app.menubar {
-        Some(bar) => bar.scroll_usage_at(point, delta),
+    with_app_value("desplazar barra superior", |app| match &mut app.menubar {
+        Some(bar) => bar.scroll_at(&app.gfx, point, delta),
         None => Ok(false),
     })
 }
@@ -289,16 +375,20 @@ pub fn menu_bar_monitor_tick() {
 }
 
 pub fn menu_bar_media_changed() {
-    with_app("reproducción", |app| match &mut app.menubar {
-        Some(bar) => bar.media_changed(&app.gfx),
-        None => Ok(()),
+    with_app("reproducción", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.media_changed(&app.gfx)?;
+        }
+        app.sync_control_center()
     });
 }
 
 pub fn menu_bar_audio_changed() {
-    with_app("audio", |app| match &mut app.menubar {
-        Some(bar) => bar.audio_changed(&app.gfx),
-        None => Ok(()),
+    with_app("audio", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.audio_changed(&app.gfx)?;
+        }
+        app.sync_control_center()
     });
 }
 
@@ -310,9 +400,11 @@ pub fn menu_bar_bluetooth_changed() {
 }
 
 pub fn menu_bar_accessories_changed() {
-    with_app("accesorios", |app| match &mut app.menubar {
-        Some(bar) => bar.accessories_changed(&app.gfx),
-        None => Ok(()),
+    with_app("accesorios", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.accessories_changed(&app.gfx)?;
+        }
+        app.sync_accessory_widget()
     });
 }
 
@@ -366,6 +458,11 @@ pub fn multi_window_view_release() {
                     if !still_open {
                         app.close_preview();
                     }
+                }
+            }
+            Some(MultiWindowAction::Media(player_id, control)) => {
+                if let Some(media) = &app.media {
+                    media.send_player(player_id, control);
                 }
             }
             None => {}
@@ -598,8 +695,32 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("iconos del shell", App::assets_ready);
         }
         WM_MOUSEMOVE => with_app("movimiento del ratón", App::on_mouse_move),
+        WM_SETCURSOR => {
+            if (l.0 as u32 & 0xFFFF) == 1 {
+                let hand = super::APP
+                    .try_with(|cell| {
+                        cell.try_borrow()
+                            .ok()
+                            .and_then(|opt| {
+                                opt.as_ref()
+                                    .map(|app| hwnd == app.input && app.hovered.is_some())
+                            })
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if let Some(res) = crate::cursor::apply(if hand {
+                    crate::cursor::HoverCursor::Hand
+                } else {
+                    crate::cursor::HoverCursor::Arrow
+                }) {
+                    return res;
+                }
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+        }
         WM_MOUSELEAVE => with_app("salida del ratón", App::on_tracked_mouse_leave),
         MENU_BAR_START => with_app("barra superior", App::start_menu_bar),
+        DOCK_MEDIA_CHANGED => with_app("control multimedia", App::sync_preview),
         DOCK_MOVED => with_app("cambio de pantalla", |app| {
             app.set_moving(false);
             Ok(())
@@ -745,6 +866,56 @@ pub(super) unsafe extern "system" fn wndproc(
         }),
         WM_TIMER if w.0 == super::weather::TIMER => {
             with_app("actualización del clima", App::weather_tick)
+        }
+        crate::notification_center::POPUP_EVENT => {
+            with_app_then("centro de notificaciones", |app| {
+                app.notification_center_event(HWND(w.0 as *mut _), l.0)
+            })
+        }
+        crate::notification_center::NOTIFS_READY => with_app("notificaciones", |app| {
+            app.notification_center_loaded(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::start_menu::POPUP_EVENT => with_app_then("menú inicio", |app| {
+            app.start_menu_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::category_widget::POPUP_EVENT => with_app_then("categoría inicio", |app| {
+            app.start_category_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::start_menu::APPS_READY => with_app("catálogo inicio", |app| {
+            app.start_menu_apps_ready(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::start_menu::ICONS_READY => with_app("iconos inicio", |app| {
+            app.start_menu_icons_ready(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::start_menu::TOGGLE_KEY => with_app("tecla windows", App::toggle_start_menu),
+        ALT_TAB_KEY => with_app_then("Alt+Tab Muelle", |app| app.alt_tab_key_event(w.0, l.0)),
+        WIN_TAB_KEY => with_app("Win+Tab Muelle", App::toggle_task_view),
+        crate::control_center::POPUP_EVENT => with_app_then("centro de control", |app| {
+            app.control_center_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::control_center::SNAPSHOT_READY => with_app("estado de control", |app| {
+            app.control_center_snapshot_ready(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::accessory_widget::POPUP_EVENT => with_app("dispositivos inalámbricos", |app| {
+            app.accessory_widget_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::alt_tab::POPUP_EVENT => with_app_then("cambiador de ventanas", |app| {
+            app.alt_tab_window_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::task_view::POPUP_EVENT => with_app_then("vista de tareas", |app| {
+            app.task_view_window_event(HWND(w.0 as *mut _), l.0)
+        }),
+        CONFIGS_CHANGED => unsafe {
+            let _ = SetTimer(Some(hwnd), CONFIGS_TIMER, CONFIGS_DELAY_MS, None);
+        },
+        WM_TIMER if w.0 == CONFIGS_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), CONFIGS_TIMER);
+            }
+            with_app("configs detallados", App::detailed_configs_changed);
+        }
+        WM_TIMER if w.0 == crate::notification_center::FOCUS_TIMER => {
+            with_app("temporizador de enfoque", App::focus_timer_tick)
         }
         WM_TIMER if w.0 == super::COMPANION_TIMER => {
             with_app("mascota en reposo", App::companion_tick)

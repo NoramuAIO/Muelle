@@ -525,10 +525,10 @@ impl MenuBar {
         Ok(())
     }
 
-    /// The strip of the screen the bar covers for good, if any: none while it
-    /// auto-hides or is hidden for a full-screen app.
+    /// The strip of the screen the bar covers right now: only when visible
+    /// in Always Visible mode, or when revealed on screen with `keep_windows_below`.
     pub fn reserved_strip(&self) -> Option<RECT> {
-        (self.visible && self.reserves()).then_some(self.bounds)
+        self.reserves().then_some(self.bounds)
     }
 
     /// Positions the window and reserves (or frees) its strip of the screen.
@@ -556,11 +556,23 @@ impl MenuBar {
         } else if !self.auto_hide {
             self.reset_surface()?;
         }
-        // An auto-hiding or intelligent bar leaves the whole screen to the
-        // windows.
-        let strip = if self.reserves() { bar_height } else { 0 };
+        // Reserve top clearance only while the bar actually shows and `reserves()`
+        // is true; while hidden, free the strip and restore windows to full height.
+        let reserving = self.reserves();
+        let strip = if reserving { bar_height } else { 0 };
         if let Some(appbar) = &mut self.appbar {
             appbar.reserve(Edge::Top, bounds, strip);
+        }
+        let prev_reserving = self.was_reserving;
+        let first_sync = !self.clearance_synced;
+        self.was_reserving = reserving;
+        self.clearance_synced = true;
+        if !prev_reserving && reserving && (self.hide_setting || self.smart) {
+            self.pushed_windows = muelle_shell::tracker::push_windows_below(bounds);
+        } else if !reserving
+            && (prev_reserving || (first_sync && (self.hide_setting || self.smart)))
+        {
+            muelle_shell::tracker::restore_windows_above(bounds, &mut self.pushed_windows);
         }
         // Hidden, the bar keeps no window on screen, not even a thin strip:
         // a strip along the top edge took the clicks meant for the close
@@ -647,5 +659,38 @@ impl MenuBar {
             );
         }
         Ok(())
+    }
+}
+
+pub(super) const fn reserves_clearance(
+    visible: bool,
+    hide_setting: bool,
+    smart: bool,
+    auto_hide: bool,
+    revealed: bool,
+    keep_windows_below: bool,
+) -> bool {
+    visible && ((!hide_setting && !smart) || (keep_windows_below && (!auto_hide || revealed)))
+}
+
+#[cfg(test)]
+mod clearance_tests {
+    use super::reserves_clearance;
+
+    #[test]
+    fn automatic_and_intelligent_reserve_only_while_bar_is_open() {
+        // Always visible reserves while visible, never during fullscreen (`!visible`).
+        assert!(reserves_clearance(true, false, false, false, false, false));
+        assert!(!reserves_clearance(false, false, false, false, false, true));
+
+        // Automatic hiding + keep_windows_below: hidden => full screen, opened => reserves strip.
+        assert!(!reserves_clearance(true, true, false, true, false, true));
+        assert!(reserves_clearance(true, true, false, true, true, true));
+        assert!(!reserves_clearance(true, true, false, true, true, false));
+
+        // Intelligent hiding + keep_windows_below: covered/hidden => full screen, shown/hovered => reserves.
+        assert!(!reserves_clearance(true, false, true, true, false, true));
+        assert!(reserves_clearance(true, false, true, true, true, true));
+        assert!(reserves_clearance(true, false, true, false, false, true));
     }
 }

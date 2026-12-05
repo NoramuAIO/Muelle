@@ -241,6 +241,22 @@ impl App {
             })
     }
 
+    pub(super) fn dismiss_floating_panels(&mut self, keep_start: bool) {
+        self.close_preview();
+        self.close_group_view();
+        self.weather.popup = None;
+        self.notif_center = None;
+        self.control_center = None;
+        self.accessory_widget = None;
+        if self.task_view.take().is_some() {
+            let _ = self.stop_following();
+        }
+        if !keep_start {
+            self.start_menu = None;
+            let _ = self.hide_if_unused();
+        }
+    }
+
     pub(super) fn on_press(&mut self) -> Result<()> {
         self.close_preview();
         // Any press on the dock closes an unfolded group; on the group
@@ -248,8 +264,20 @@ impl App {
         self.group_was_open = self.group_view.as_ref().map(|view| view.group_id.clone());
         self.close_group_view();
         let Some(at) = self.pointer_at_click()? else {
+            self.dismiss_floating_panels(false);
             return Ok(());
         };
+        let keep_start = self
+            .hovered
+            .and_then(|index| self.entries.get(index))
+            .is_some_and(|entry| entry.role == Role::Start);
+        if !keep_start {
+            self.dismiss_floating_panels(false);
+        } else {
+            self.notif_center = None;
+            self.control_center = None;
+            self.accessory_widget = None;
+        }
         let Some(entry) = self.hovered.and_then(|index| self.entries.get(index)) else {
             return Ok(());
         };
@@ -287,12 +315,37 @@ impl App {
 
     pub(super) fn activate_for_pointer(&self) -> bool {
         let front = tracker::foreground_window();
-        // Ordinary app clicks stay non-activating so clicking the active app
-        // still minimizes it. Shell flyouts are not tracked application
-        // windows: accepting this real click deactivates them before launch.
+        let owned_popup = self
+            .start_menu
+            .as_ref()
+            .is_some_and(|m| m.hwnd().0 as isize == front)
+            || self
+                .start_menu
+                .as_ref()
+                .and_then(|m| m.category_widget.as_ref())
+                .is_some_and(|w| w.hwnd().0 as isize == front)
+            || self
+                .notif_center
+                .as_ref()
+                .is_some_and(|n| n.hwnd().0 as isize == front)
+            || self
+                .control_center
+                .as_ref()
+                .is_some_and(|c| c.hwnd().0 as isize == front)
+            || self
+                .accessory_widget
+                .as_ref()
+                .is_some_and(|a| a.hwnd().0 as isize == front)
+            || self
+                .task_view
+                .as_ref()
+                .is_some_and(|v| v.hwnd().0 as isize == front);
+        // Ordinary app clicks and Muelle's own popups stay non-activating so
+        // clicking Dock's Start button toggles cleanly instead of double-toggling.
         self.stage.is_some()
             && front != 0
             && front != self.input.0 as isize
+            && !owned_popup
             && !tracker::is_desktop(HWND(front as *mut _))
             && !self.windows.iter().any(|window| window.hwnd == front)
     }

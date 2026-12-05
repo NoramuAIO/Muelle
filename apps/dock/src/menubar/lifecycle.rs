@@ -9,7 +9,7 @@ use muelle_shell::{
     watch::RegistryWatch,
 };
 use std::{
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use windows::{
@@ -36,8 +36,8 @@ use crate::{
 
 use super::{
     ACCESSORIES_CHANGED, APPBAR_CALLBACK, AUDIO_CHANGED, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
-    HEIGHT, Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror, REGISTRY_CHANGED,
-    STATUS_CHANGED, Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, keyboard,
+    Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror, REGISTRY_CHANGED, STATUS_CHANGED,
+    Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, keyboard,
     window::{ISLAND_HOOK_WINDOW, bar_proc, mirror_proc, set_hit_zones},
 };
 
@@ -148,12 +148,17 @@ impl MenuBar {
             app_name: String::new(),
             look: None,
             zones: Vec::new(),
+            accessory_zones: Vec::new(),
             visible: true,
             auto_hide,
             hide_setting: auto_hide,
             smart: false,
+            keep_windows_below: false,
             covered: false,
             revealed: false,
+            was_reserving: false,
+            clearance_synced: false,
+            pushed_windows: Vec::new(),
             hide_until: None,
             animation_epoch: 0,
             exit_animation: None,
@@ -176,7 +181,7 @@ impl MenuBar {
             track_gone_since: None,
             offline_told: false,
             media: media_enabled
-                .then(|| media::Watch::start(hwnd, MEDIA_CHANGED))
+                .then(|| media::Watch::start(hwnd, MEDIA_CHANGED).map(Arc::new))
                 .flatten(),
             media_enabled,
             cover: None,
@@ -185,6 +190,7 @@ impl MenuBar {
             suppress_seek_release: false,
             pending_volume: None,
             volume_target: None,
+            volume_wheel_accum: 0,
             volume_controls: None,
             progress_controls: None,
             progress_timer: false,
@@ -274,7 +280,11 @@ impl MenuBar {
     /// How tall the bar is at `scale`: the strip it keeps at the top of the
     /// primary display unless it hides itself. A side dock starts below it.
     pub fn strip_height(scale: f32) -> i32 {
-        (HEIGHT * scale).round() as i32
+        (super::bar_height_px() * scale).round() as i32
+    }
+
+    pub(super) fn bar_height_logical(&self) -> f32 {
+        self.widgets.height_px
     }
 
     pub fn set_visible(&mut self, visible: bool) -> Result<()> {
@@ -318,6 +328,18 @@ impl MenuBar {
         self.apply_hiding()
     }
 
+    /// Keep top AppBar clearance even when auto-hiding or hiding intelligently.
+    pub fn set_keep_windows_below(&mut self, keep: bool) -> Result<()> {
+        for mirror in &mut self.mirrors {
+            mirror.set_keep_windows_below(keep)?;
+        }
+        if self.keep_windows_below == keep {
+            return Ok(());
+        }
+        self.keep_windows_below = keep;
+        self.apply_hiding()
+    }
+
     /// A change of setting applies at once, without animation.
     pub(super) fn apply_hiding(&mut self) -> Result<()> {
         self.auto_hide = self.hide_setting || (self.smart && self.covered);
@@ -327,11 +349,46 @@ impl MenuBar {
         self.place()
     }
 
-    /// Whether the bar keeps a strip of the screen for itself, so windows
-    /// are maximized below it: only while it neither auto-hides nor hides
-    /// intelligently.
+    /// Whether the bar keeps a strip of the screen for itself right now so
+    /// windows sit below it:
+    /// - Always visible (`!hide_setting && !smart`): whenever the bar is visible.
+    /// - Hiding modes (`hide_setting` or `smart`) with `keep_windows_below`:
+    ///   ONLY while the bar is actually open on screen (`!auto_hide || revealed`),
+    ///   never while hidden.
     pub(super) fn reserves(&self) -> bool {
-        !self.hide_setting && !self.smart
+        super::visibility::reserves_clearance(
+            self.visible,
+            self.hide_setting,
+            self.smart,
+            self.auto_hide,
+            self.revealed,
+            self.keep_windows_below,
+        )
+    }
+
+    pub fn record_pushed(&mut self, strip: RECT, pushed: muelle_shell::tracker::PushedWindow) {
+        if self.bounds == strip && (self.hide_setting || self.smart) {
+            if !self
+                .pushed_windows
+                .iter()
+                .any(|entry| entry.hwnd == pushed.hwnd)
+            {
+                self.pushed_windows.push(pushed);
+            }
+            return;
+        }
+        for mirror in &mut self.mirrors {
+            if mirror.bounds == strip && (mirror.hide_setting || mirror.smart) {
+                if !mirror
+                    .pushed_windows
+                    .iter()
+                    .any(|entry| entry.hwnd == pushed.hwnd)
+                {
+                    mirror.pushed_windows.push(pushed);
+                }
+                return;
+            }
+        }
     }
 
     /// Where the bar is on screen, shown or not.
@@ -357,6 +414,7 @@ impl MenuBar {
             }
             let mut bar = Self::create_mirror(gfx, display, self.hide_setting, self.widgets)?;
             bar.set_smart_hide(self.smart)?;
+            bar.set_keep_windows_below(self.keep_windows_below)?;
             bar.set_clock_target(self.clock_target.as_deref());
             bar.visible = self.visible;
             self.mirrors.push(bar);
@@ -567,16 +625,35 @@ impl MenuBar {
         self.refresh(gfx)
     }
 
-    /// Shows or hides what is playing. Off, the media watch stops too, so
-    /// nothing follows playback changes.
-    pub fn set_media_enabled(&mut self, gfx: &Gfx, enabled: bool) -> Result<()> {
-        if self.media_enabled == enabled {
+    /// Shares a single app-owned media watcher with the menu bar without
+    /// spawning a duplicate background session thread.
+    pub fn attach_media_watch(
+        &mut self,
+        gfx: &Gfx,
+        enabled: bool,
+        watch: Option<Arc<media::Watch>>,
+    ) -> Result<()> {
+        let same = self.media_enabled == enabled
+            && match (&self.media, &watch) {
+                (Some(a), Some(b)) => enabled && Arc::ptr_eq(a, b),
+                (None, _) => !enabled,
+                _ => false,
+            };
+        if same {
             return Ok(());
         }
         self.media_enabled = enabled;
-        self.media = enabled
-            .then(|| media::Watch::start(self.hwnd, MEDIA_CHANGED))
-            .flatten();
+        self.media = if enabled {
+            if let Some(w) = &watch {
+                w.set_secondary(Some((self.hwnd.0 as isize, MEDIA_CHANGED)));
+            }
+            watch
+        } else {
+            if let Some(prev) = &self.media {
+                prev.set_secondary(None);
+            }
+            None
+        };
         self.refresh(gfx)
     }
 
@@ -619,6 +696,8 @@ impl MenuBar {
     }
 
     pub fn set_widgets(&mut self, gfx: &Gfx, widgets: MenuBarWidgets) -> Result<()> {
+        super::set_bar_height_px(widgets.height_px);
+        let height_changed = (self.widgets.height_px - widgets.height_px).abs() > 0.1;
         for mirror in &mut self.mirrors {
             mirror.set_widgets(gfx, widgets)?;
         }
@@ -629,6 +708,9 @@ impl MenuBar {
             self.cancel_island_hover();
         }
         self.widgets = widgets;
+        if height_changed {
+            self.place()?;
+        }
         self.refresh(gfx)
     }
 
@@ -659,6 +741,7 @@ impl MenuBar {
 
 impl Drop for MenuBar {
     fn drop(&mut self) {
+        crate::cursor::clear(self.hwnd);
         self.tray_registry = None;
         self.tray = None;
         self.keyboard = None;
@@ -687,6 +770,9 @@ impl Drop for MenuBar {
         }
         // Give the reserved strip back before the window goes away.
         self.appbar = None;
+        if self.was_reserving && (self.hide_setting || self.smart) {
+            muelle_shell::tracker::restore_windows_above(self.bounds, &mut self.pushed_windows);
+        }
         // SAFETY: Our own window, destroyed once.
         unsafe {
             let _ = DestroyWindow(self.hwnd);

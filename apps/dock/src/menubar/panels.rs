@@ -423,7 +423,10 @@ impl MenuBar {
             let left = (geometry.width - px(4.0)) / 2.0;
             let top = px(34.0);
             let height = px(96.0);
-            let percent = self.volume_target.unwrap_or(volume.percent);
+            let percent = self
+                .volume_target
+                .or(self.pending_volume)
+                .unwrap_or(volume.percent);
             add_rounded_box(
                 c,
                 layers,

@@ -7,6 +7,8 @@
 
 #[path = "../../../apps/dock/src/appearance.rs"]
 mod appearance;
+#[path = "../../../apps/dock/src/cursor.rs"]
+mod cursor;
 #[path = "../../../apps/dock/src/gfx.rs"]
 mod gfx;
 // The shared graphics diagnostics include the production mascot art.

@@ -12,10 +12,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accessories;
+mod accessory_widget;
+mod alt_tab;
 mod app;
 mod appearance;
 mod assets;
 mod bluetooth;
+mod category_widget;
+mod control_center;
+mod cursor;
 mod drop;
 mod edge_watch;
 mod flight;
@@ -29,11 +34,14 @@ mod menu;
 mod menubar;
 mod moments;
 mod multi_window_view;
+mod notification_center;
 mod overlays;
 mod recovery;
 mod scene;
 mod shell_work;
+mod start_menu;
 mod strings;
+mod task_view;
 mod thumbnails;
 mod tray;
 mod usage;

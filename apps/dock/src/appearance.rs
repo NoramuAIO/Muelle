@@ -45,6 +45,12 @@ pub struct Look {
 static CHOICE: AtomicU8 = AtomicU8::new(Appearance::Auto as u8);
 /// The menu bar's own theme, or `SAME` for the dock's.
 static MENU_BAR_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+static NOTIFICATION_CENTER_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+static START_MENU_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+static CONTROL_CENTER_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+static ALT_TAB_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+static WIN_TAB_CHOICE: AtomicU8 = AtomicU8::new(SAME);
+static ACCESSORIES_CHOICE: AtomicU8 = AtomicU8::new(SAME);
 /// Stored for "the menu bar takes the dock's theme": no theme has this value.
 const SAME: u8 = u8::MAX;
 
@@ -55,6 +61,36 @@ pub fn set(choice: Appearance) {
 /// The menu bar's own theme; `None` gives it the dock's.
 pub fn set_menu_bar(choice: Option<Appearance>) {
     MENU_BAR_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
+}
+
+/// Independent theme for Notification Center; `None` inherits the menu bar's look.
+pub fn set_notification_center(choice: Option<Appearance>) {
+    NOTIFICATION_CENTER_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
+}
+
+/// Independent theme for Muelle Start Menu; `None` inherits the dock's look.
+pub fn set_start_menu(choice: Option<Appearance>) {
+    START_MENU_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
+}
+
+/// Independent theme for Muelle Control Center; `None` inherits the menu bar's look.
+pub fn set_control_center(choice: Option<Appearance>) {
+    CONTROL_CENTER_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
+}
+
+/// Independent theme for custom Alt+Tab switcher; `None` inherits the dock's look.
+pub fn set_alt_tab(choice: Option<Appearance>) {
+    ALT_TAB_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
+}
+
+/// Independent theme for custom `Win+Tab` Task View; `None` inherits the dock's look.
+pub fn set_win_tab(choice: Option<Appearance>) {
+    WIN_TAB_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
+}
+
+/// Independent theme for Wireless Accessory battery popup; `None` inherits the menu bar's look.
+pub fn set_accessories(choice: Option<Appearance>) {
+    ACCESSORIES_CHOICE.store(encode_menu_bar(choice), Ordering::Relaxed);
 }
 
 fn encode_menu_bar(choice: Option<Appearance>) -> u8 {
@@ -118,6 +154,45 @@ pub fn current() -> Look {
 pub fn menu_bar() -> Look {
     let dock = decode(CHOICE.load(Ordering::Relaxed));
     look_of(decode_menu_bar(MENU_BAR_CHOICE.load(Ordering::Relaxed)).unwrap_or(dock))
+}
+
+#[must_use]
+pub fn notification_center() -> Look {
+    decode_menu_bar(NOTIFICATION_CENTER_CHOICE.load(Ordering::Relaxed))
+        .map(look_of)
+        .unwrap_or_else(menu_bar)
+}
+
+#[must_use]
+pub fn start_menu() -> Look {
+    let dock = decode(CHOICE.load(Ordering::Relaxed));
+    look_of(decode_menu_bar(START_MENU_CHOICE.load(Ordering::Relaxed)).unwrap_or(dock))
+}
+
+#[must_use]
+pub fn control_center() -> Look {
+    decode_menu_bar(CONTROL_CENTER_CHOICE.load(Ordering::Relaxed))
+        .map(look_of)
+        .unwrap_or_else(menu_bar)
+}
+
+#[must_use]
+pub fn alt_tab() -> Look {
+    let dock = decode(CHOICE.load(Ordering::Relaxed));
+    look_of(decode_menu_bar(ALT_TAB_CHOICE.load(Ordering::Relaxed)).unwrap_or(dock))
+}
+
+#[must_use]
+pub fn win_tab() -> Look {
+    let dock = decode(CHOICE.load(Ordering::Relaxed));
+    look_of(decode_menu_bar(WIN_TAB_CHOICE.load(Ordering::Relaxed)).unwrap_or(dock))
+}
+
+#[must_use]
+pub fn accessories() -> Look {
+    decode_menu_bar(ACCESSORIES_CHOICE.load(Ordering::Relaxed))
+        .map(look_of)
+        .unwrap_or_else(menu_bar)
 }
 
 /// Whether the dock's menus and labels are drawn light, with dark content.

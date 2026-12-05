@@ -78,6 +78,21 @@ use paint::usage_row_height;
 const HEIGHT: f32 = 28.0;
 const SIDE_MARGIN: f32 = 14.0;
 const ITEM_GAP: f32 = 16.0;
+
+static BAR_HEIGHT_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(28_000);
+
+pub(crate) fn set_bar_height_px(height: f32) {
+    let clamped = height.clamp(22.0, 44.0);
+    BAR_HEIGHT_MILLI.store(
+        (clamped * 1000.0).round() as u32,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[must_use]
+pub(crate) fn bar_height_px() -> f32 {
+    BAR_HEIGHT_MILLI.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
+}
 /// Extra clickable room around an item.
 const HIT_SLOP: f32 = 7.0;
 
@@ -173,6 +188,8 @@ pub(crate) mod glyph {
     pub const CAMERA: char = '\u{E722}';
     pub const MOUSE: char = '\u{E962}';
     pub const HEADSET: char = '\u{E95B}';
+    pub const KEYBOARD: char = '\u{E765}';
+    pub const GAMEPAD: char = '\u{E7FC}';
     pub const BLUETOOTH: char = '\u{E702}';
     /// The bell of the Windows 11 notification center ("Ringer").
     pub const NOTIFICATIONS: char = '\u{EA8F}';
@@ -203,7 +220,7 @@ enum Action {
     SystemMonitor,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuBarWidgets {
     pub island_style: IslandStyle,
     /// Expand the music or AI usage island on hover (`Config::menu_bar_island_hover_expand`).
@@ -212,6 +229,13 @@ pub struct MenuBarWidgets {
     pub notifications: bool,
     /// CPU, memory and network speed (`Config::menu_bar_system_monitor`).
     pub system_monitor: bool,
+    pub height_px: f32,
+    pub font_size_px: f32,
+    pub item_gap_px: f32,
+    pub volume_wheel_step_percent: u8,
+    pub clock_opens_notification_center: bool,
+    pub hiding_bg: Option<[u8; 3]>,
+    pub hiding_opacity: Option<u8>,
 }
 
 impl Default for MenuBarWidgets {
@@ -221,6 +245,13 @@ impl Default for MenuBarWidgets {
             island_hover_expand: false,
             notifications: false,
             system_monitor: false,
+            height_px: HEIGHT,
+            font_size_px: 12.5,
+            item_gap_px: ITEM_GAP,
+            volume_wheel_step_percent: 4,
+            clock_opens_notification_center: true,
+            hiding_bg: None,
+            hiding_opacity: None,
         }
     }
 }
@@ -312,7 +343,7 @@ impl Look {
         let natural = self.panel_content_height();
         if self.panel == Some(Island::Usage) {
             let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
-                - HEIGHT
+                - self.widgets.height_px
                 - PANEL_GAP
                 - PANEL_SHADOW_MARGIN;
             natural.min(available.max(0.0))
@@ -563,6 +594,8 @@ pub struct MenuBar {
     tray_registry: Option<RegistryWatch>,
     /// Clickable spans, in window pixels.
     zones: Vec<(f32, f32, Action)>,
+    /// Separate clickable spans for wireless accessory indicators (kept out of `zones`).
+    accessory_zones: Vec<(f32, f32)>,
     visible: bool,
     /// Whether the bar hides now, until the pointer reaches the top edge:
     /// always with "Automatically hide", and with "Intelligent" while the
@@ -575,10 +608,14 @@ pub struct MenuBar {
     /// under it. It reserves no strip of the screen then, or each switch
     /// would resize every maximized window.
     smart: bool,
+    keep_windows_below: bool,
     /// The window in front reaches under the bar (see `set_covered`).
     covered: bool,
     /// With auto-hide on: the pointer is at the top edge, so the bar shows.
     revealed: bool,
+    was_reserving: bool,
+    clearance_synced: bool,
+    pushed_windows: Vec<muelle_shell::tracker::PushedWindow>,
     hide_until: Option<Instant>,
     animation_epoch: usize,
     exit_animation: Option<ExitAnimation>,
@@ -599,7 +636,7 @@ pub struct MenuBar {
     online: Option<bool>,
     offline_since: Option<Instant>,
     offline_told: bool,
-    media: Option<media::Watch>,
+    media: Option<Arc<media::Watch>>,
     /// Since when the player has shown no track while the bar still shows
     /// its last one (see `TRACK_GAP`).
     track_gone_since: Option<Instant>,
@@ -614,6 +651,7 @@ pub struct MenuBar {
     suppress_seek_release: bool,
     pending_volume: Option<u8>,
     volume_target: Option<u8>,
+    volume_wheel_accum: i32,
     volume_controls: Option<VolumeControls>,
     progress_controls: Option<ProgressControls>,
     progress_timer: bool,

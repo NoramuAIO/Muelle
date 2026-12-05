@@ -68,11 +68,28 @@ pub(super) fn rects_overlap(a: RECT, b: RECT) -> bool {
         && b.top < a.bottom
 }
 
+pub(super) fn dock_should_hide(
+    auto_hide: bool,
+    smart_hide: bool,
+    smart_hidden: bool,
+    _start_hidden: bool,
+) -> bool {
+    // Never disappear the Dock below when the Windows key or Search opens.
+    auto_hide || (smart_hide && smart_hidden)
+}
+
 impl App {
     pub(super) fn hide_if_unused(&mut self) -> Result<()> {
         // One decision for timer, settings and overlap changes. Automatic
         // hiding wins; intelligent hiding matters only in its absence.
-        let hidden = self.config.auto_hide || (self.config.smart_hide && self.smart_hidden);
+        // Always reveal the Dock while Muelle's Start menu is open above it.
+        let hidden = self.start_menu.is_none()
+            && dock_should_hide(
+                self.config.auto_hide,
+                self.config.smart_hide,
+                self.smart_hidden,
+                self.start_hidden,
+            );
         if hidden && let Some(until) = self.peek_until {
             // Out for an app asking for attention: hide once its bounce is
             // over. Other paths can re-arm the timer sooner; it waits again.
@@ -92,6 +109,7 @@ impl App {
             self.peek_until = None;
         }
         if hidden
+            && !self.start_hidden
             && (self.mascot.is_some()
                 || self.weather_holds_open()
                 || self.menu_open
@@ -101,7 +119,8 @@ impl App {
                 || self.drag.is_some()
                 || self.switching
                 || self.preview.is_some()
-                || self.group_view.is_some())
+                || self.group_view.is_some()
+                || self.start_menu.is_some())
         {
             return Ok(());
         }
@@ -505,13 +524,8 @@ impl App {
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("visibilidad de la barra superior: {error:#}"));
             }
-            // Runs when a window comes to the front and once it stops moving:
-            // its title bar must not open, or be dropped, under the bar.
-            for strip in bar.reserved_strips() {
-                tracker::keep_below(front, strip);
-            }
-            // Intelligent hiding (issue #61): the same test as the dock's,
-            // against the bar's strip.
+            // Evaluate Intelligent hiding coverage first so a hidden bar clears
+            // its reservation before checking window clearance below.
             let covered = self.config.menu_bar_smart_hide
                 && self.windows.iter().any(|window| window.hwnd == front)
                 && tracker::visible_rect(front)
@@ -537,10 +551,25 @@ impl App {
                     muelle_shell::log::line(&format!("barra superior en otra pantalla: {error:#}"));
                 }
             }
+            // Runs when the bar is actively reserving space: keeps windows
+            // below the visible bar without leaving a gap while hidden.
+            let hiding_bar = self.config.menu_bar_auto_hide || self.config.menu_bar_smart_hide;
+            for strip in bar.reserved_strips() {
+                if hiding_bar {
+                    if let Some(pushed) = tracker::keep_below_tracked(front, strip) {
+                        bar.record_pushed(strip, pushed);
+                    }
+                } else {
+                    tracker::keep_below(front, strip);
+                }
+                tracker::keep_maximized_below(front, strip);
+            }
         }
         // Windows sometimes omits the shell event when a full-screen app
         // closes or switches desktops. Poll only while our UI is hidden.
         // SAFETY: `self.input` is a live window on this UI thread.
+        let prev_start_hidden = self.start_hidden;
+        self.start_hidden = false;
         unsafe {
             if fullscreen || ((bar_fullscreen || mirror_fullscreen) && self.menubar.is_some()) {
                 SetTimer(
@@ -575,13 +604,26 @@ impl App {
                 return Err(error);
             }
         }
-        if !fullscreen && (!bar_fullscreen || self.menubar.is_none()) {
+        if !fullscreen && !self.start_hidden && (!bar_fullscreen || self.menubar.is_none()) {
             // SAFETY: This UI thread owns the timer.
             unsafe {
                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
             }
         }
         self.update_smart_hiding()?;
+        if prev_start_hidden != self.start_hidden {
+            if self.start_hidden {
+                self.close_preview();
+                self.close_group_view();
+                self.weather.popup = None;
+                self.notif_center = None;
+                self.start_menu = None;
+                self.control_center = None;
+                self.accessory_widget = None;
+                self.alt_tab = None;
+            }
+            self.hide_if_unused()?;
+        }
         // Updating an app name can fail transiently; it must never prevent
         // the dock or bar from returning after full-screen mode.
         if let Err(error) = self.update_menu_bar_app() {

@@ -28,7 +28,7 @@ use crate::{
 };
 
 use super::{
-    Action, CLOCK_TIMER, HEIGHT, Island, IslandAction, Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS,
+    Action, CLOCK_TIMER, Island, IslandAction, Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS,
     MONITOR_TIMER, MenuBar, NETWORK_TIMER, OFFLINE_GRACE, Status, TRACK_GAP, TRACK_GAP_TIMER,
     accessory_readings,
     controls::same_volume_indicator,
@@ -111,7 +111,12 @@ impl MenuBar {
             if let Some(volume) = volume
                 && let Some(controls) = &mut self.volume_controls
             {
-                controls.paint(gfx, self.volume_target.unwrap_or(volume.percent))?;
+                controls.paint(
+                    gfx,
+                    self.volume_target
+                        .or(self.pending_volume)
+                        .unwrap_or(volume.percent),
+                )?;
             }
             if let Some(look) = &mut self.look {
                 look.status.volume = volume;
@@ -194,7 +199,8 @@ impl MenuBar {
     }
 
     pub fn tray_context(&self, x: f32, y: f32) {
-        if y < 0.0 || y >= HEIGHT * self.look.as_ref().map_or(1.0, |look| look.scale) {
+        let scale = self.look.as_ref().map_or(1.0, |look| look.scale);
+        if y < 0.0 || y >= self.bar_height_logical() * scale {
             return;
         }
         if let Some((_, _, Action::TrayIcon(id))) = self
@@ -332,6 +338,139 @@ impl MenuBar {
             None => {}
         }
         Ok(())
+    }
+
+    /// If `(x, y)` activates Notifications (or Clock when no custom target
+    /// overrides it), returns the display and bar bounds for Muelle's Notification Center.
+    pub fn notification_center_anchor(&self, x: f32, y: f32) -> Option<(RECT, RECT)> {
+        let height = (self.bounds.bottom - self.bounds.top) as f32;
+        if y < 0.0 || y >= height {
+            return None;
+        }
+        let (_, _, action) = self
+            .zones
+            .iter()
+            .find(|(left, right, _)| x >= *left && x < *right)?;
+        let triggered = match action {
+            Action::Notifications => true,
+            Action::Clock => {
+                self.clock_target.is_none() && self.widgets.clock_opens_notification_center
+            }
+            _ => false,
+        };
+        if !triggered {
+            return None;
+        }
+        let screen = self.look.as_ref().map_or(self.bounds, |look| look.screen);
+        Some((screen, self.bounds))
+    }
+
+    /// If `(x, y)` hits Quick Settings in the menu bar, returns display + bar bounds.
+    pub fn control_center_anchor(&self, x: f32, y: f32) -> Option<(RECT, RECT)> {
+        let height = (self.bounds.bottom - self.bounds.top) as f32;
+        if y < 0.0 || y >= height {
+            return None;
+        }
+        let (_, _, action) = self
+            .zones
+            .iter()
+            .find(|(left, right, _)| x >= *left && x < *right)?;
+        if *action != Action::QuickSettings {
+            return None;
+        }
+        let screen = self.look.as_ref().map_or(self.bounds, |look| look.screen);
+        Some((screen, self.bounds))
+    }
+
+    /// If `(x, y)` hits a wireless accessory battery indicator, returns display + center anchor.
+    pub fn accessory_widget_anchor(&self, x: f32, y: f32) -> Option<(RECT, i32, i32)> {
+        let height = (self.bounds.bottom - self.bounds.top) as f32;
+        if y < 0.0 || y >= height {
+            return None;
+        }
+        let (left, right) = self
+            .accessory_zones
+            .iter()
+            .find(|(left, right)| x >= *left && x < *right)?;
+        let screen = self.look.as_ref().map_or(self.bounds, |look| look.screen);
+        let anchor_x = self.bounds.left + ((left + right) * 0.5).round() as i32;
+        Some((screen, anchor_x, self.bounds.bottom))
+    }
+
+    #[must_use]
+    pub fn all_accessory_devices(&self) -> Vec<muelle_shell::accessories::Device> {
+        self.accessories
+            .as_ref()
+            .map_or_else(Vec::new, |monitor| monitor.snapshot().devices.clone())
+    }
+
+    pub fn control_center_state(
+        &self,
+    ) -> (
+        bool,
+        bool,
+        u8,
+        bool,
+        Option<String>,
+        Option<crate::control_center::MediaCardInfo>,
+    ) {
+        let wifi_on = matches!(self.status.network, Network::Wifi { .. });
+        let bluetooth_on = self.status.bluetooth_on;
+        let volume_percent = self.status.volume.map_or(0, |v| v.percent);
+        let volume_muted = self.status.volume.is_some_and(|v| v.muted);
+        let battery_text = self
+            .look
+            .as_ref()
+            .and_then(|look| look.battery)
+            .map(|b| format!("{}%", b.percent));
+        let media = self
+            .look
+            .as_ref()
+            .and_then(|look| look.track.as_ref())
+            .map(|track| {
+                let source_name = track
+                    .players
+                    .iter()
+                    .find(|p| p.id == track.player)
+                    .map_or_else(|| "Media".to_owned(), |p| p.name.clone());
+                crate::control_center::MediaCardInfo {
+                    title: track.title.clone(),
+                    artist: track.artist.clone(),
+                    source_name,
+                    playing: track.playing,
+                    art: track.artwork.clone(),
+                }
+            });
+        (
+            wifi_on,
+            bluetooth_on,
+            volume_percent,
+            volume_muted,
+            battery_text,
+            media,
+        )
+    }
+
+    pub fn set_control_center_volume(&mut self, percent: u8) -> Result<()> {
+        if let Some(audio) = &mut self.audio {
+            audio.set_percent(percent)?;
+        }
+        Ok(())
+    }
+
+    pub fn toggle_control_center_mute(&mut self, gfx: &Gfx) -> Result<()> {
+        if let Some(audio) = &mut self.audio {
+            audio.toggle_mute()?;
+        }
+        self.audio_changed(gfx)
+    }
+
+    pub fn send_control_center_media(&self, control: MediaControl) {
+        if let Some(media) = &self.media
+            && let Some(track) = self.look.as_ref().and_then(|look| look.track.as_ref())
+        {
+            media.send(track, control);
+        }
     }
 
     pub fn input_switcher_anchor(&self, x: f32, y: f32) -> Option<POINT> {
@@ -484,7 +623,7 @@ impl MenuBar {
         let reading = self.monitor_reading;
         let comma = matches!(
             strings::language(),
-            Language::Es | Language::Fr | Language::Pt | Language::Ru
+            Language::Es | Language::Fr | Language::Pt | Language::Ru | Language::Tr
         );
         let share = |label: &str, value: Option<u8>| {
             value.map_or_else(|| format!("{label} —"), |value| format!("{label} {value}%"))
@@ -539,7 +678,7 @@ impl MenuBar {
     /// The player's track, or the bar's last one while the player is between
     /// tracks for at most `TRACK_GAP`.
     fn current_track(&mut self) -> Option<Track> {
-        let track = self.media.as_ref().and_then(media::Watch::snapshot);
+        let track = self.media.as_deref().and_then(media::Watch::snapshot);
         let last = self.look.as_ref().and_then(|look| look.track.clone());
         if track.is_none()
             && self.media.is_some()
@@ -588,6 +727,9 @@ impl MenuBar {
             .is_some_and(|old| old.screen != look.screen || old.scale != look.scale);
         if !matches!(look.panel, Some(Island::Music | Island::Volume)) || moved {
             self.release_volume(None)?;
+        }
+        if moved || look.status.volume.is_none() {
+            self.volume_wheel_accum = 0;
         }
         if look.panel != Some(Island::Music)
             || moved
