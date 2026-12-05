@@ -236,6 +236,79 @@ pub fn unpin_from_taskbar(id: &str) -> bool {
     invoke_verb(&item, "taskbarunpin")
 }
 
+/// Maps a Start Menu `shell:AppsFolder\<AUMID>` (or desktop `.lnk` shortcut)
+/// to its underlying normalized desktop `.exe` path when it is an ordinary
+/// unpackaged desktop app (e.g. `shell:AppsFolder\app.muelle.settings` -> `muelle-settings.exe`),
+/// preventing duplicate Dock icons between Start-pinned aliases and running windows.
+#[must_use]
+pub fn canonical_desktop_id(id: &str) -> Option<String> {
+    if crate::tracker::is_shortcut(id) {
+        let path = Path::new(id);
+        let (target, args) = read_link(path)?;
+        let exe = target.filter(|t| is_program(t))?;
+        if args.is_empty() && link_app_id(path).is_none_or(|a| !is_separate_app(&a, &exe)) {
+            return Some(normalize_id(&exe));
+        }
+        return None;
+    }
+    let aumid = id.strip_prefix(APPS_FOLDER)?;
+    if is_app_user_model_id(aumid) {
+        return None;
+    }
+    if aumid.eq_ignore_ascii_case("app.muelle.settings")
+        && let Ok(exe) = env::current_exe()
+    {
+        let settings = exe.with_file_name("muelle-settings.exe");
+        if settings.is_file() {
+            return Some(normalize_id(&settings.to_string_lossy()));
+        }
+    }
+    // Check Start Menu shortcuts pointing to a desktop `.exe` matching this AUMID.
+    let mut stack = start_menu_folders();
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if visited < 128 {
+                    visited += 1;
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            {
+                continue;
+            }
+            if link_app_id(&path).is_some_and(|linked| linked.eq_ignore_ascii_case(aumid))
+                && let Some((Some(target), args)) = read_link(&path)
+                && is_program(&target)
+                && args.is_empty()
+                && !is_separate_app(aumid, &target)
+            {
+                return Some(normalize_id(&target));
+            }
+        }
+    }
+    None
+}
+
+fn start_menu_folders() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(appdata) = env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Some(progdata) = env::var_os("PROGRAMDATA") {
+        dirs.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    dirs
+}
+
 /// What Explorer pinned for `id`: the Store app itself, or the shortcut in
 /// `User Pinned\TaskBar` that opens the program.
 fn pinned_item(id: &str) -> Option<String> {
@@ -700,6 +773,117 @@ fn read_link(link: &Path) -> Option<(Option<String>, String)> {
             .map_or_else(|_| String::new(), |()| text(&arguments));
         Some((target, arguments.trim().to_owned()))
     }
+}
+
+/// Sanitizes an app display name into a valid Windows shortcut file stem.
+fn shortcut_file_stem(name: &str, id: &str) -> String {
+    let source = if name.trim().is_empty() { id } else { name };
+    let stem: String = source
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = stem.trim_matches([' ', '.']);
+    if trimmed.is_empty() {
+        "Application".to_owned()
+    } else {
+        trimmed.chars().take(80).collect()
+    }
+}
+
+/// Creates a desktop `.lnk` shortcut for a desktop executable or Store/AppsFolder ID.
+pub fn create_desktop_shortcut(id: &str, name: &str) -> Result<PathBuf, String> {
+    use windows::Win32::{
+        Foundation::RPC_E_CHANGED_MODE,
+        System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        },
+        UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+
+    // SAFETY: Known desktop folder path resolved via Windows Shell allocator.
+    let desktop = unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None)
+            .map_err(|e| e.to_string())?;
+        let text = raw.to_string().map_err(|e| e.to_string());
+        CoTaskMemFree(Some(raw.as_ptr().cast()));
+        PathBuf::from(text?)
+    };
+    let stem = shortcut_file_stem(name, id);
+    let mut shortcut_path = desktop.join(format!("{stem}.lnk"));
+    let mut suffix = 2u32;
+    while shortcut_path.exists() && suffix < 100 {
+        shortcut_path = desktop.join(format!("{stem} ({suffix}).lnk"));
+        suffix += 1;
+    }
+
+    // SAFETY: Initialize STA COM if not yet active on the caller thread.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let uninit = hr.is_ok();
+    if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+        return Err(hr.message());
+    }
+
+    let result = (|| -> Result<PathBuf, String> {
+        // SAFETY: Valid COM ShellLink creation and persistence onto desktop.
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.to_string())?;
+            if let Some(aumid) = id
+                .strip_prefix("shell:AppsFolder\\")
+                .or_else(|| id.strip_prefix("shell:appsfolder\\"))
+            {
+                link.SetPath(w!("explorer.exe"))
+                    .map_err(|e| e.to_string())?;
+                link.SetArguments(&HSTRING::from(format!("shell:AppsFolder\\{aumid}")))
+                    .map_err(|e| e.to_string())?;
+            } else if id.to_ascii_lowercase().ends_with(".lnk") && Path::new(id).is_file() {
+                let target = PathBuf::from(id);
+                if let Some((exe, args)) = read_link(&target) {
+                    if let Some(exe) = exe {
+                        link.SetPath(&HSTRING::from(exe))
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        link.SetPath(&HSTRING::from(id))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    if !args.is_empty() {
+                        link.SetArguments(&HSTRING::from(args))
+                            .map_err(|e| e.to_string())?;
+                    }
+                } else {
+                    link.SetPath(&HSTRING::from(id))
+                        .map_err(|e| e.to_string())?;
+                }
+            } else {
+                link.SetPath(&HSTRING::from(id))
+                    .map_err(|e| e.to_string())?;
+                if let Some(parent) = Path::new(id).parent().filter(|p| !p.as_os_str().is_empty()) {
+                    let _ = link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()));
+                }
+            }
+            if !name.trim().is_empty() {
+                let _ = link.SetDescription(&HSTRING::from(name.trim()));
+            }
+            let persist: IPersistFile = link.cast().map_err(|e| e.to_string())?;
+            persist
+                .Save(&HSTRING::from(shortcut_path.as_os_str()), true)
+                .map_err(|e| e.to_string())?;
+            Ok(shortcut_path)
+        }
+    })();
+
+    if uninit {
+        // SAFETY: Balances CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 #[cfg(test)]

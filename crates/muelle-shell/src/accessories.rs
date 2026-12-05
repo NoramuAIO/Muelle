@@ -11,6 +11,8 @@ pub const MAX_DEVICES: usize = 32;
 pub enum Kind {
     Mouse,
     Headset,
+    Keyboard,
+    Gamepad,
 }
 
 impl Kind {
@@ -18,6 +20,10 @@ impl Kind {
         categories.iter().find_map(|category| {
             if category == "Input.Mouse" {
                 Some(Self::Mouse)
+            } else if category == "Input.Keyboard" {
+                Some(Self::Keyboard)
+            } else if category.starts_with("Input.Gaming") || category == "Input.Gamepad" {
+                Some(Self::Gamepad)
             } else if category == "Audio.Headphones"
                 || category.starts_with("Communication.Headset")
             {
@@ -73,18 +79,37 @@ impl Snapshot {
             })
     }
 
-    /// Stable representatives, one of each category. A source failure never
-    /// presents a previous percentage as a current reading.
+    /// Stable representatives, one of each primary category for the Menu Bar. A
+    /// source failure never presents a previous percentage as a current reading.
     pub fn compact(&self) -> [Option<&Device>; 2] {
         if self.state != State::Ready {
             return [None, None];
         }
-        [Kind::Mouse, Kind::Headset].map(|kind| {
-            self.devices
-                .iter()
-                .find(|device| device.kind == kind && device.active_audio)
-                .or_else(|| self.devices.iter().find(|device| device.kind == kind))
-        })
+        let first = self
+            .devices
+            .iter()
+            .find(|device| device.kind == Kind::Mouse)
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|device| device.kind == Kind::Keyboard)
+            });
+        let second = self
+            .devices
+            .iter()
+            .find(|device| device.kind == Kind::Headset && device.active_audio)
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|device| device.kind == Kind::Headset)
+            })
+            .or_else(|| {
+                self.devices
+                    .iter()
+                    .find(|device| device.kind == Kind::Gamepad)
+            })
+            .or_else(|| self.devices.iter().find(|device| Some(*device) != first));
+        [first, second]
     }
 }
 
@@ -217,6 +242,14 @@ mod tests {
         assert_eq!(
             Kind::from_categories(&["Communication.Headset.Wireless".into()]),
             Some(Kind::Headset)
+        );
+        assert_eq!(
+            Kind::from_categories(&["Input.Keyboard".into()]),
+            Some(Kind::Keyboard)
+        );
+        assert_eq!(
+            Kind::from_categories(&["Input.Gaming.Controller".into()]),
+            Some(Kind::Gamepad)
         );
     }
 

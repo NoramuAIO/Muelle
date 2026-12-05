@@ -14,7 +14,10 @@ use windows::{
                 DWM_CLOAKED_SHELL, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
                 DwmGetWindowAttribute,
             },
-            Gdi::ClientToScreen,
+            Gdi::{
+                ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+                MonitorFromWindow,
+            },
         },
         Storage::{
             EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
@@ -97,20 +100,7 @@ impl WindowTracker {
     /// Optionally includes shell-cloaked windows on other Windows/tiling-WM
     /// workspaces. App-cloaked and inherited-cloak windows remain excluded.
     pub fn list_with_workspaces(&mut self, show_other_workspaces: bool) -> Vec<TrackedWindow> {
-        unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
-            // SAFETY: `list` points to the Vec passed by `list` and remains
-            // alive for the entire synchronous enumeration.
-            unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
-            true.into()
-        }
-
-        let mut all: Vec<HWND> = Vec::new();
-        // SAFETY: The Vec pointer remains valid until EnumWindows returns.
-        unsafe {
-            let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
-        }
-
-        let windows: Vec<TrackedWindow> = all
+        let windows: Vec<TrackedWindow> = enum_top_windows()
             .into_iter()
             .filter(|&hwnd| is_app_window(hwnd, show_other_workspaces))
             .filter_map(|hwnd| {
@@ -287,6 +277,52 @@ fn process_image(pid: u32) -> Option<String> {
     }
 }
 
+/// Non-maximized window shifted down below a transient top strip so it can
+/// return to its original top position when the bar hides again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushedWindow {
+    pub hwnd: isize,
+    pub orig_top: i32,
+    pub pushed_top: i32,
+}
+
+fn enum_top_windows() -> Vec<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` points to the Vec passed below and stays alive for EnumWindows.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+        true.into()
+    }
+
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: The Vec pointer stays valid until EnumWindows returns.
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+    }
+    all
+}
+
+fn visible_app_hwnds() -> Vec<HWND> {
+    enum_top_windows()
+        .into_iter()
+        .filter(|&hwnd| is_app_window(hwnd, false) && !unsafe { IsIconic(hwnd).as_bool() })
+        .collect()
+}
+
+fn monitor_rects_for(window: HWND) -> Option<(RECT, RECT)> {
+    // SAFETY: `info` has its size initialized and receives read-only monitor metrics.
+    unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        Some((info.rcMonitor, info.rcWork))
+    }
+}
+
 /// How far a window's top edge (`visible`) must drop for its title bar to
 /// clear `strip`, the screen strip the menu bar keeps for itself; `None` when
 /// it is not under it.
@@ -296,6 +332,74 @@ fn drop_below(visible: RECT, strip: RECT) -> Option<i32> {
         && visible.left < strip.right
         && visible.right > strip.left;
     under.then_some(strip.bottom - visible.top)
+}
+
+/// How far a maximized window clipped below an unreserved `strip` should expand
+/// upward to fill `work.top` again; `None` if it is already full-height or on
+/// another display.
+fn rise_above(visible: RECT, work: RECT, monitor: RECT, strip: RECT) -> Option<i32> {
+    let same_monitor = monitor.left < strip.right
+        && monitor.right > strip.left
+        && monitor.top <= strip.top
+        && monitor.bottom >= strip.bottom;
+    let strip_freed = work.top <= strip.top;
+    let spans_work_width = visible.left <= work.left + 8 && visible.right >= work.right - 8;
+    let clipped_at_strip = visible.top > work.top && visible.top <= strip.bottom + 8;
+    (same_monitor && strip_freed && spans_work_width && clipped_at_strip)
+        .then_some(visible.top - work.top)
+}
+
+fn drop_titled_below(hwnd: isize, strip: RECT) -> Option<PushedWindow> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo, SWP_NOZORDER, WS_CAPTION, WS_CHILD,
+    };
+    let window = HWND(hwnd as *mut _);
+    // SAFETY: Read-only queries on a window handle; on a window that is gone
+    // they fail and nothing moves.
+    unsafe {
+        if !IsWindowVisible(window).as_bool()
+            || IsIconic(window).as_bool()
+            || IsZoomed(window).as_bool()
+            || is_cloaked(window)
+        {
+            return None;
+        }
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_CHILD.0 != 0 {
+            return None;
+        }
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = GetWindowThreadProcessId(window, None);
+        if GetGUIThreadInfo(thread, &mut gui).is_ok() && gui.flags.contains(GUI_INMOVESIZE) {
+            return None;
+        }
+    }
+    let visible = visible_rect(hwnd)?;
+    let (drop, (whole, _)) = (drop_below(visible, strip)?, screen_rect(hwnd)?);
+    if drop <= 0 {
+        return None;
+    }
+    // SAFETY: Moves another app's window without activating it or changing
+    // its size or z-order; asynchronous, so a hung app cannot block the dock.
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            None,
+            whole.left,
+            whole.top + drop,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+    }
+    Some(PushedWindow {
+        hwnd,
+        orig_top: visible.top,
+        pushed_top: strip.bottom,
+    })
 }
 
 /// Moves a window whose title bar sits under the menu bar's `strip` to just
@@ -309,30 +413,32 @@ fn drop_below(visible: RECT, strip: RECT) -> Option<i32> {
 /// (full screen, borderless, popups of menus), and a window the user is
 /// still dragging: it moves once they let go.
 pub fn keep_below(hwnd: isize, strip: RECT) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo, SWP_NOZORDER, WS_CAPTION, WS_CHILD,
-    };
+    let _ = drop_titled_below(hwnd, strip);
+}
+
+/// Same as [`keep_below`], returning the shifted record so transient hiding
+/// bars can return the window when they hide again.
+pub fn keep_below_tracked(hwnd: isize, strip: RECT) -> Option<PushedWindow> {
+    drop_titled_below(hwnd, strip)
+}
+
+/// Ensures even a maximized borderless/Chromium window (which can stay anchored at `y = 0`
+/// right after an AppBar work-area reservation change) drops below `strip.bottom` so its top bar
+/// and window controls stay visible below the Menu Bar.
+pub fn keep_maximized_below(hwnd: isize, strip: RECT) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
     let window = HWND(hwnd as *mut _);
-    // SAFETY: Read-only queries on a window handle; on a window that is gone
-    // they fail and nothing moves.
+    // SAFETY: Read-only window state queries on a validated HWND.
     unsafe {
         if !IsWindowVisible(window).as_bool()
             || IsIconic(window).as_bool()
-            || IsZoomed(window).as_bool()
+            || !IsZoomed(window).as_bool()
             || is_cloaked(window)
         {
             return;
         }
         let style = GetWindowLongW(window, GWL_STYLE) as u32;
-        if style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_CHILD.0 != 0 {
-            return;
-        }
-        let mut gui = GUITHREADINFO {
-            cbSize: size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        let thread = GetWindowThreadProcessId(window, None);
-        if GetGUIThreadInfo(thread, &mut gui).is_ok() && gui.flags.contains(GUI_INMOVESIZE) {
+        if style & WS_CHILD.0 != 0 {
             return;
         }
     }
@@ -342,18 +448,140 @@ pub fn keep_below(hwnd: isize, strip: RECT) {
     let (Some(drop), Some((whole, _))) = (drop_below(visible, strip), screen_rect(hwnd)) else {
         return;
     };
-    // SAFETY: Moves another app's window without activating it or changing
-    // its size or z-order; asynchronous, so a hung app cannot block the dock.
+    if drop <= 0 {
+        return;
+    }
+    let width = whole.right - whole.left;
+    let height = (whole.bottom - whole.top - drop).max(200);
+    // SAFETY: Repositions maximized window below top strip without activating or restacking.
     unsafe {
         let _ = SetWindowPos(
             window,
             None,
             whole.left,
             whole.top + drop,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
+    }
+}
+
+/// Restores a maximized window back up to `work.top` after the transient Menu Bar
+/// hides and releases its top strip reservation.
+pub fn restore_maximized_above(hwnd: isize, strip: RECT) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
+    let window = HWND(hwnd as *mut _);
+    // SAFETY: Read-only window state queries on a validated HWND.
+    unsafe {
+        if !IsWindowVisible(window).as_bool()
+            || IsIconic(window).as_bool()
+            || !IsZoomed(window).as_bool()
+            || is_cloaked(window)
+        {
+            return;
+        }
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        if style & WS_CHILD.0 != 0 {
+            return;
+        }
+    }
+    let Some(visible) = visible_rect(hwnd) else {
+        return;
+    };
+    let Some((whole, _)) = screen_rect(hwnd) else {
+        return;
+    };
+    let Some((monitor, work)) = monitor_rects_for(window) else {
+        return;
+    };
+    let Some(rise) = rise_above(visible, work, monitor, strip) else {
+        return;
+    };
+    let width = whole.right - whole.left;
+    let height = (whole.bottom - whole.top) + rise;
+    // SAFETY: Expands maximized window back up to `work.top` without activating or restacking.
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            None,
+            whole.left,
+            whole.top - rise,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+    }
+}
+
+/// Pushes all visible top-level app windows overlapping `strip` down while a
+/// hiding Menu Bar opens on screen, returning non-maximized windows shifted so
+/// they can be restored when the bar closes.
+pub fn push_windows_below(strip: RECT) -> Vec<PushedWindow> {
+    let mut pushed = Vec::new();
+    for hwnd in visible_app_hwnds() {
+        let raw = hwnd.0 as isize;
+        // SAFETY: Read-only maximized check on an already validated HWND.
+        if unsafe { IsZoomed(hwnd).as_bool() } {
+            keep_maximized_below(raw, strip);
+        } else if let Some(item) = drop_titled_below(raw, strip) {
+            pushed.push(item);
+        }
+    }
+    pushed
+}
+
+/// Restores windows shifted by [`push_windows_below`] and expands any
+/// maximized windows on `strip`'s monitor back up to `work.top` once `strip` is freed.
+pub fn restore_windows_above(strip: RECT, pushed: &mut Vec<PushedWindow>) {
+    use windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
+    for entry in pushed.drain(..) {
+        let window = HWND(entry.hwnd as *mut _);
+        // SAFETY: Read-only validation before restoring a previously shifted window.
+        let valid = unsafe {
+            IsWindow(Some(window)).as_bool()
+                && IsWindowVisible(window).as_bool()
+                && !IsIconic(window).as_bool()
+                && !IsZoomed(window).as_bool()
+                && !is_cloaked(window)
+        };
+        if !valid {
+            continue;
+        }
+        let Some((monitor, work)) = monitor_rects_for(window) else {
+            continue;
+        };
+        let same_monitor = monitor.left < strip.right
+            && monitor.right > strip.left
+            && monitor.top <= strip.top
+            && monitor.bottom >= strip.bottom;
+        if !same_monitor || work.top > strip.top {
+            continue;
+        }
+        let Some(visible) = visible_rect(entry.hwnd) else {
+            continue;
+        };
+        let Some((whole, _)) = screen_rect(entry.hwnd) else {
+            continue;
+        };
+        if (visible.top - entry.pushed_top).abs() <= 4 && visible.top > entry.orig_top {
+            let rise = visible.top - entry.orig_top;
+            // SAFETY: Restores window vertically to pre-bar position without restacking.
+            unsafe {
+                let _ = SetWindowPos(
+                    window,
+                    None,
+                    whole.left,
+                    whole.top - rise,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+        }
+    }
+    for hwnd in visible_app_hwnds() {
+        restore_maximized_above(hwnd.0 as isize, strip);
     }
 }
 
@@ -370,12 +598,7 @@ pub fn keep_below(hwnd: isize, strip: RECT) {
 /// and flying from it made the genie jump first.
 #[must_use]
 pub fn rect_before_minimize(hwnd: isize, last_seen: Option<RECT>) -> Option<(RECT, RECT)> {
-    use windows::Win32::{
-        Graphics::Gdi::{
-            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-        },
-        UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
-    };
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     let window = HWND(hwnd as *mut _);
     let mut placement = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
@@ -387,17 +610,9 @@ pub fn rect_before_minimize(hwnd: isize, last_seen: Option<RECT>) -> Option<(REC
         let rect = last_seen.or_else(|| normal_rect(hwnd))?;
         return Some((rect, rect));
     }
-    // SAFETY: Read-only monitor, DPI and style queries.
+    let (_, work) = monitor_rects_for(window)?;
+    // SAFETY: Read-only DPI and style queries.
     unsafe {
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return None;
-        }
-        let work = info.rcWork;
         // Windows maximizes a resizable window with its borders past the
         // work area's edges, so that only the window itself shows.
         let resizable = GetWindowLongW(window, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
@@ -547,6 +762,60 @@ fn is_shell_overlay_host(image: &str) -> bool {
         .get(..11)
         .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
     system && HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host))
+}
+
+/// Returns `true` when `image` belongs to Windows' own Start Menu or Search host.
+#[must_use]
+pub fn is_start_or_search_host(image: &str) -> bool {
+    const HOSTS: [&str; 3] = [
+        "StartMenuExperienceHost.exe",
+        "SearchHost.exe",
+        "SearchApp.exe",
+    ];
+    let name = image.rsplit(['\\', '/']).next().unwrap_or(image);
+    let system = image
+        .get(..11)
+        .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
+    system && HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host))
+}
+
+/// Returns `true` when an uncloaked Windows Start/Search rectangle intersects `dock_rect`.
+#[must_use]
+pub fn start_overlaps_dock(start_rect: Option<RECT>, dock_rect: RECT) -> bool {
+    let Some(start) = start_rect else {
+        return false;
+    };
+    start.left < dock_rect.right
+        && dock_rect.left < start.right
+        && start.top < dock_rect.bottom
+        && dock_rect.top < start.bottom
+}
+
+/// Visible frame rectangle of Windows Start or Search when active and uncloaked in front.
+#[must_use]
+pub fn foreground_start_or_search_rect() -> Option<RECT> {
+    // SAFETY: Read-only queries on the current foreground HWND.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid()
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || is_cloaked(hwnd)
+        {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let image = process_image(pid)?;
+        if !is_start_or_search_host(&image) {
+            return None;
+        }
+        let id = hwnd.0 as isize;
+        visible_rect(id).or_else(|| screen_rect(id).map(|(r, _)| r))
+    }
 }
 
 fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
@@ -1353,5 +1622,38 @@ mod tests {
     fn normalize_id_should_keep_packaged_app_ids_untouched() {
         let id = "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
         assert_eq!(normalize_id(id), id);
+    }
+
+    #[test]
+    fn rise_above_restores_clipped_maximized_window_only_when_work_area_is_free() {
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let strip = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 28,
+        };
+        let work_free = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1008,
+        };
+        let clipped = RECT {
+            left: 0,
+            top: 28,
+            right: 1920,
+            bottom: 1008,
+        };
+        assert_eq!(rise_above(clipped, work_free, monitor, strip), Some(28));
+        // If another bar still reserves `work.top == 28`, do not resize.
+        assert_eq!(rise_above(clipped, clipped, monitor, strip), None);
+        // Already full-height (`visible.top == work.top`): no-op.
+        assert_eq!(rise_above(work_free, work_free, monitor, strip), None);
     }
 }

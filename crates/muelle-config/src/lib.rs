@@ -12,6 +12,14 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod detailed;
+pub use detailed::{
+    AccessoryWidgetDetailedConfig, AltTabDetailedConfig, CONFIG_SECTION_NAMES,
+    CalendarDetailedConfig, ControlCenterDetailedConfig, DetailedConfigs, DockDetailedConfig,
+    MenuBarDetailedConfig, StartContextMenuConfig, StartDetailedConfig, WinTabDetailedConfig,
+    default_configs_dir, save_section,
+};
+
 pub const CURRENT_VERSION: u32 = 1;
 
 /// Error reading or saving the configuration.
@@ -89,7 +97,21 @@ pub struct Config {
     /// An app's right-click menu starts with its jump list (pinned and recent
     /// items, tasks), as on the Windows taskbar. Off, the menu has only the
     /// dock's own items and no jump list is read.
+    /// With `jump_lists`, right-clicking a dock icon includes its Windows items.
     pub jump_lists: bool,
+    /// Show floating playback controls (prev/play/next) beneath a window hover
+    /// preview or active media app in the dock.
+    pub dock_media_controls: bool,
+    /// Customize dock background color (`#RRGGBB`) while Automatic or Intelligent hiding is active.
+    pub dock_hiding_background: Option<String>,
+    /// Customize dock background opacity (`0..=100`%) while Automatic or Intelligent hiding is active.
+    pub dock_hiding_opacity: Option<u8>,
+    /// Keep Menu Bar work-area clearance active so open apps stay below the top bar even in Automatic/Intelligent hiding.
+    pub menu_bar_keep_windows_below: bool,
+    /// Customize menu bar background color (`#RRGGBB`) while Automatic or Intelligent hiding is active.
+    pub menu_bar_hiding_background: Option<String>,
+    /// Customize menu bar background opacity (`0..=100`%) while Automatic or Intelligent hiding is active.
+    pub menu_bar_hiding_opacity: Option<u8>,
     /// macOS-style bar across the top with the clock and status items.
     pub menu_bar: bool,
     /// Keep the menu bar off screen until the pointer touches the top edge.
@@ -112,6 +134,54 @@ pub struct Config {
     /// it always did; the clock opens notifications either way unless
     /// `menu_bar_clock_target` says otherwise.
     pub menu_bar_notifications: bool,
+    /// Use Muelle's redesigned Notification, Calendar & Focus center when clicking
+    /// the menu bar clock or bell, instead of opening Windows' native pane.
+    pub menu_bar_notification_center: bool,
+    pub notification_center_show_notifications: bool,
+    pub notification_center_show_calendar: bool,
+    pub notification_center_show_focus: bool,
+    pub notification_center_week_start: WeekStart,
+    pub notification_center_appearance: Option<Appearance>,
+    /// Open Muelle's redesigned Start menu instead of Windows' native Start.
+    pub start_menu_custom: bool,
+    pub start_menu_layout: StartMenuLayout,
+    pub start_menu_size: StartMenuSize,
+    pub start_menu_show_search: bool,
+    pub start_menu_show_pinned: bool,
+    pub start_menu_show_footer: bool,
+    /// Show all apps directly inside category cards rather than capping per category.
+    pub start_menu_category_show_all: bool,
+    /// Maximum apps displayed inside each category card when `start_menu_category_show_all` is false.
+    pub start_menu_category_limit: u32,
+    /// User-created Start categories and the app IDs assigned to them.
+    pub start_menu_custom_categories: Vec<CustomStartCategory>,
+    /// Keep the Start menu Pinned section at compact 1-row height and scroll vertically.
+    pub start_menu_pinned_scroll: bool,
+    /// Maximum apps displayed in Start Pinned (`0` shows all).
+    pub start_menu_pinned_max: u32,
+    /// Start-specific pinned app IDs (`None` mirrors Dock pins until explicitly customized).
+    pub start_menu_pinned: Option<Vec<String>>,
+    /// Per-action visibility flags for right-click context menus in Start & Category widgets.
+    pub start_menu_context_menu: StartContextMenuConfig,
+    pub start_menu_appearance: Option<Appearance>,
+    /// Replace Windows Quick Settings flyout with Muelle Control Center.
+    pub menu_bar_control_center: bool,
+    pub control_center_show_media: bool,
+    pub control_center_appearance: Option<Appearance>,
+    /// Replace Windows native Alt+Tab with Muelle's custom glass window switcher.
+    pub alt_tab_custom: bool,
+    pub alt_tab_show_thumbnails: bool,
+    pub alt_tab_show_titles: bool,
+    pub alt_tab_max_columns: u32,
+    pub alt_tab_appearance: Option<Appearance>,
+    /// Replace Windows native `Win+Tab` Task View with Muelle's redesigned overview.
+    pub win_tab_custom: bool,
+    pub win_tab_show_desktops: bool,
+    pub win_tab_show_thumbnails: bool,
+    pub win_tab_appearance: Option<Appearance>,
+    /// Clicking a wireless accessory percentage opens the detailed battery popup widget.
+    pub accessory_widget_on_click: bool,
+    pub accessory_widget_appearance: Option<Appearance>,
     /// What clicking the clock opens: an app, a shortcut, a document or a URI
     /// (e.g. the Clock app or a calendar). `None` keeps the notification
     /// center and calendar, as on the Windows taskbar.
@@ -186,6 +256,16 @@ pub struct Config {
 #[serde(rename_all = "camelCase")]
 pub struct DockGroup {
     pub id: String,
+    pub apps: Vec<String>,
+}
+
+/// User-defined Start launcher category and its assigned app IDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomStartCategory {
+    pub id: String,
+    pub name: String,
     pub apps: Vec<String>,
 }
 
@@ -312,6 +392,7 @@ pub enum Language {
     Bn,
     Pt,
     Ru,
+    Tr,
     /// Follow the Windows display language. Also what a language added by a
     /// newer version reads as, so the file stays valid for older versions
     /// (serde requires this fallback to be the last variant).
@@ -344,6 +425,26 @@ pub enum Appearance {
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
 pub const DOCK_EDGE_GAP_RANGE: (u32, u32) = (0, 32);
 pub const MAX_MAGNIFIED_SIZE: u32 = 160;
+pub const START_MENU_CATEGORY_LIMIT_RANGE: (u32, u32) = (3, 24);
+pub const ALT_TAB_COLUMNS_RANGE: (u32, u32) = (2, 8);
+
+pub(crate) fn sanitize_custom_categories(
+    categories: Vec<CustomStartCategory>,
+) -> Vec<CustomStartCategory> {
+    categories
+        .into_iter()
+        .filter_map(|mut category| {
+            let id = category.id.trim().to_owned();
+            let name = category.name.trim().to_owned();
+            if id.is_empty() || name.is_empty() {
+                return None;
+            }
+            category.id = id;
+            category.name = name;
+            Some(category)
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,6 +452,34 @@ pub enum WeatherLocationMode {
     #[default]
     Auto,
     City,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeekStart {
+    Sunday,
+    #[default]
+    #[serde(other)]
+    Monday,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartMenuLayout {
+    Categories,
+    #[default]
+    #[serde(other)]
+    Grid,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartMenuSize {
+    Compact,
+    Large,
+    #[default]
+    #[serde(other)]
+    Normal,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,6 +579,34 @@ impl WeatherLocation {
     }
 }
 
+pub const START_MENU_PINNED_MAX_RANGE: (u32, u32) = (0, 42);
+
+fn sanitize_pinned_max(value: u32) -> u32 {
+    if value == 0 {
+        0
+    } else {
+        value.clamp(1, START_MENU_PINNED_MAX_RANGE.1)
+    }
+}
+
+fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value.trim().strip_prefix('#').unwrap_or(value.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+pub(crate) fn sanitize_hex_color(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .and_then(parse_hex_rgb)
+        .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
 fn coarse_weather_coordinates(latitude: f64, longitude: f64) -> Option<(i32, i32)> {
     (latitude.is_finite()
         && longitude.is_finite()
@@ -464,6 +621,12 @@ fn coarse_weather_coordinates(latitude: f64, longitude: f64) -> Option<(i32, i32
 }
 
 impl Config {
+    /// Parses a hex RGB string (`#RRGGBB` or `RRGGBB`) into `(r, g, b)`.
+    #[must_use]
+    pub fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
+        parse_hex_rgb(value)
+    }
+
     pub fn display_weather_city(&self) -> Option<&WeatherCity> {
         match self.weather_location_mode {
             WeatherLocationMode::City => self.weather_city.as_ref(),
@@ -508,6 +671,10 @@ impl Config {
         self.dock_monitor = self.dock_monitor.filter(|id| {
             !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
         });
+        self.dock_hiding_background = sanitize_hex_color(self.dock_hiding_background);
+        self.dock_hiding_opacity = self.dock_hiding_opacity.map(|v| v.min(100));
+        self.menu_bar_hiding_background = sanitize_hex_color(self.menu_bar_hiding_background);
+        self.menu_bar_hiding_opacity = self.menu_bar_hiding_opacity.map(|v| v.min(100));
         self.magnified_size = self
             .magnified_size
             .clamp(self.icon_size, MAX_MAGNIFIED_SIZE);
@@ -527,6 +694,23 @@ impl Config {
                     loc.latitude_e2 == city.latitude_e2 && loc.longitude_e2 == city.longitude_e2
                 })
         });
+        self.start_menu_category_limit = if self.start_menu_category_limit == 0 {
+            6
+        } else {
+            self.start_menu_category_limit.clamp(
+                START_MENU_CATEGORY_LIMIT_RANGE.0,
+                START_MENU_CATEGORY_LIMIT_RANGE.1,
+            )
+        };
+        self.start_menu_pinned_max = sanitize_pinned_max(self.start_menu_pinned_max);
+        self.start_menu_custom_categories =
+            sanitize_custom_categories(self.start_menu_custom_categories);
+        self.alt_tab_max_columns = if self.alt_tab_max_columns == 0 {
+            5
+        } else {
+            self.alt_tab_max_columns
+                .clamp(ALT_TAB_COLUMNS_RANGE.0, ALT_TAB_COLUMNS_RANGE.1)
+        };
         self
     }
 
@@ -568,6 +752,12 @@ impl Default for Config {
             show_minimized: false,
             show_other_workspaces: false,
             jump_lists: true,
+            dock_media_controls: true,
+            dock_hiding_background: None,
+            dock_hiding_opacity: None,
+            menu_bar_keep_windows_below: true,
+            menu_bar_hiding_background: None,
+            menu_bar_hiding_opacity: None,
             menu_bar: true,
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
@@ -576,6 +766,40 @@ impl Default for Config {
             menu_bar_island_style: IslandStyle::Notch,
             menu_bar_island_hover_expand: false,
             menu_bar_notifications: false,
+            menu_bar_notification_center: true,
+            notification_center_show_notifications: true,
+            notification_center_show_calendar: true,
+            notification_center_show_focus: true,
+            notification_center_week_start: WeekStart::Monday,
+            notification_center_appearance: None,
+            start_menu_custom: true,
+            start_menu_layout: StartMenuLayout::Grid,
+            start_menu_size: StartMenuSize::Normal,
+            start_menu_show_search: true,
+            start_menu_show_pinned: true,
+            start_menu_show_footer: true,
+            start_menu_category_show_all: false,
+            start_menu_category_limit: 6,
+            start_menu_custom_categories: Vec::new(),
+            start_menu_pinned_scroll: true,
+            start_menu_pinned_max: 0,
+            start_menu_pinned: None,
+            start_menu_context_menu: StartContextMenuConfig::default(),
+            start_menu_appearance: None,
+            menu_bar_control_center: true,
+            control_center_show_media: true,
+            control_center_appearance: None,
+            alt_tab_custom: true,
+            alt_tab_show_thumbnails: true,
+            alt_tab_show_titles: true,
+            alt_tab_max_columns: 5,
+            alt_tab_appearance: None,
+            win_tab_custom: true,
+            win_tab_show_desktops: true,
+            win_tab_show_thumbnails: true,
+            win_tab_appearance: None,
+            accessory_widget_on_click: true,
+            accessory_widget_appearance: None,
             menu_bar_system_monitor: false,
             menu_bar_all_displays: true,
             menu_bar_clock_target: None,
@@ -1344,6 +1568,7 @@ mod tests {
             ("bn", Language::Bn),
             ("pt", Language::Pt),
             ("ru", Language::Ru),
+            ("tr", Language::Tr),
         ] {
             let value = serde_json::json!({"language": code, "iconSize": 56});
             let config: Config = serde_json::from_value(value)?;
@@ -1650,5 +1875,168 @@ mod tests {
         fs::write(&path, r#"{"version":1,"pinned":["a"],"auto_hide":true}"#).ok();
         let loaded = load(&path).ok().flatten();
         assert_eq!(loaded.map(|config| config.auto_hide), Some(true));
+    }
+
+    #[test]
+    fn dock_media_notification_center_and_start_menu_settings_default_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let config: Config = serde_json::from_str("{}")?;
+        assert!(config.dock_media_controls);
+        assert!(config.menu_bar_notification_center);
+        assert!(config.notification_center_show_notifications);
+        assert!(config.notification_center_show_calendar);
+        assert!(config.notification_center_show_focus);
+        assert_eq!(config.notification_center_week_start, WeekStart::Monday);
+        assert_eq!(config.notification_center_appearance, None);
+        assert!(config.start_menu_custom);
+        assert_eq!(config.start_menu_layout, StartMenuLayout::Grid);
+        assert_eq!(config.start_menu_size, StartMenuSize::Normal);
+        assert!(config.start_menu_show_search);
+        assert!(config.start_menu_show_pinned);
+        assert!(config.start_menu_show_footer);
+        assert_eq!(config.start_menu_appearance, None);
+
+        let custom: Config = serde_json::from_str(
+            r#"{
+                "dockMediaControls": false,
+                "menuBarNotificationCenter": false,
+                "notificationCenterShowNotifications": true,
+                "notificationCenterShowCalendar": false,
+                "notificationCenterShowFocus": false,
+                "notificationCenterWeekStart": "sunday",
+                "notificationCenterAppearance": "liquidGlass",
+                "startMenuCustom": false,
+                "startMenuLayout": "categories",
+                "startMenuSize": "large",
+                "startMenuShowSearch": false,
+                "startMenuShowPinned": false,
+                "startMenuShowFooter": false,
+                "startMenuAppearance": "dark"
+            }"#,
+        )?;
+        assert!(!custom.dock_media_controls);
+        assert!(!custom.menu_bar_notification_center);
+        assert!(!custom.notification_center_show_calendar);
+        assert!(!custom.notification_center_show_focus);
+        assert_eq!(custom.notification_center_week_start, WeekStart::Sunday);
+        assert_eq!(
+            custom.notification_center_appearance,
+            Some(Appearance::LiquidGlass)
+        );
+        assert!(!custom.start_menu_custom);
+        assert_eq!(custom.start_menu_layout, StartMenuLayout::Categories);
+        assert_eq!(custom.start_menu_size, StartMenuSize::Large);
+        assert!(!custom.start_menu_show_search);
+        assert!(!custom.start_menu_show_pinned);
+        assert!(!custom.start_menu_show_footer);
+        assert_eq!(custom.start_menu_appearance, Some(Appearance::Dark));
+
+        let round_trip: Config = serde_json::from_str(&serde_json::to_string(&custom)?)?;
+        assert_eq!(custom, round_trip);
+
+        // Unknown enum values fall back cleanly to defaults.
+        let future: Config = serde_json::from_str(
+            r#"{"notificationCenterWeekStart":"sat","startMenuLayout":"masonry","startMenuSize":"mega"}"#,
+        )?;
+        assert_eq!(future.notification_center_week_start, WeekStart::Monday);
+        assert_eq!(future.start_menu_layout, StartMenuLayout::Grid);
+        assert_eq!(future.start_menu_size, StartMenuSize::Normal);
+
+        // Category count slider bounds, show-all toggle, and custom categories sanitize cleanly.
+        let cats = serde_json::from_str::<Config>(
+            r#"{
+                "startMenuCategoryShowAll": true,
+                "startMenuCategoryLimit": 99,
+                "startMenuCustomCategories": [
+                    { "id": "  ", "name": "Empty", "apps": [] },
+                    { "id": "games", "name": " Games ", "apps": ["minecraft.exe"] }
+                ]
+            }"#,
+        )?
+        .sanitized();
+        assert!(cats.start_menu_category_show_all);
+        assert_eq!(cats.start_menu_category_limit, 24);
+        assert_eq!(cats.start_menu_custom_categories.len(), 1);
+        assert_eq!(cats.start_menu_custom_categories[0].name, "Games");
+        assert_eq!(
+            cats.start_menu_custom_categories[0].apps,
+            vec!["minecraft.exe"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn detailed_configs_initialize_all_seven_files_and_apply_live_diffs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = env::temp_dir().join(format!("muelle-detailed-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let base_cfg = Config::default();
+        let initial = DetailedConfigs::default();
+        let loaded = DetailedConfigs::load_or_init_dir(&dir, &initial, &base_cfg);
+        for section in CONFIG_SECTION_NAMES {
+            assert!(
+                dir.join(format!("{section}.json")).is_file(),
+                "{section}.json created on init"
+            );
+        }
+        assert!((loaded.dock.weather_hover_scale - 1.08).abs() < 0.001);
+        assert!(loaded.control_center.enabled && loaded.alt_tab.custom_enabled);
+
+        // User edits start.json and dock.json with out-of-range values and BOM.
+        let mut next = loaded.clone();
+        next.dock.weather_hover_scale = 2.0; // clamps to 1.25
+        next.start.enable_pins = false;
+        next.start.context_menu.uninstall = false;
+        next.alt_tab.max_columns = 99; // clamps to 8
+        next.save_all_to_dir(&dir)?;
+        let raw_dock = fs::read_to_string(dir.join("dock.json"))?;
+        fs::write(dir.join("dock.json"), format!("\u{feff}{raw_dock}"))?;
+        // Malformed file must fall back to `loaded.calendar` rather than failing.
+        fs::write(dir.join("calendar.json"), "{ invalid json")?;
+
+        let reloaded = DetailedConfigs::load_or_init_dir(&dir, &loaded, &base_cfg);
+        assert!((reloaded.dock.weather_hover_scale - 1.25).abs() < 0.001);
+        assert_eq!(reloaded.alt_tab.max_columns, 8);
+        assert_eq!(reloaded.calendar, loaded.calendar);
+
+        let mut patched = base_cfg.clone();
+        assert!(reloaded.apply_diff_to_config(&loaded, &mut patched));
+        assert!(!patched.start_menu_show_pinned);
+        assert!(!patched.start_menu_context_menu.uninstall);
+        assert_eq!(patched.alt_tab_max_columns, 8);
+        assert!(loaded.win_tab.custom_enabled && loaded.win_tab.show_desktops);
+
+        // New Start Pinned scroll/max + hiding background/opacity + Menu Bar push-down sync.
+        let custom = Config {
+            dock_hiding_background: Some(" #1A2B3C ".to_owned()),
+            dock_hiding_opacity: Some(140),
+            menu_bar_keep_windows_below: false,
+            menu_bar_hiding_background: Some("not-a-color".to_owned()),
+            menu_bar_hiding_opacity: Some(55),
+            start_menu_pinned_scroll: false,
+            start_menu_pinned_max: 99,
+            ..Default::default()
+        };
+        let sanitized = custom.sanitized();
+        assert_eq!(sanitized.dock_hiding_background.as_deref(), Some("#1a2b3c"));
+        assert_eq!(sanitized.dock_hiding_opacity, Some(100));
+        assert!(!sanitized.menu_bar_keep_windows_below);
+        assert_eq!(sanitized.menu_bar_hiding_background, None);
+        assert_eq!(sanitized.menu_bar_hiding_opacity, Some(55));
+        assert!(!sanitized.start_menu_pinned_scroll);
+        assert_eq!(sanitized.start_menu_pinned_max, 42);
+        assert_eq!(Config::parse_hex_rgb("#1a2b3c"), Some((0x1a, 0x2b, 0x3c)));
+
+        let mut mirror = DetailedConfigs::default();
+        mirror.sync_from_config(&sanitized);
+        assert_eq!(mirror.dock.hiding_background.as_deref(), Some("#1a2b3c"));
+        assert_eq!(mirror.dock.hiding_opacity, Some(100));
+        assert!(!mirror.menubar.keep_windows_below);
+        assert_eq!(mirror.menubar.hiding_opacity, Some(55));
+        assert!(!mirror.start.pinned_scroll);
+        assert_eq!(mirror.start.pinned_max, 42);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

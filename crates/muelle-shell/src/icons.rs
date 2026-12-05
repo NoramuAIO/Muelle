@@ -3,7 +3,7 @@ use std::{fs, mem::size_of, path::Path};
 use thiserror::Error;
 use windows::{
     Win32::{
-        Foundation::{PROPERTYKEY, S_OK, SIZE},
+        Foundation::{HWND, LPARAM, PROPERTYKEY, S_OK, SIZE, WPARAM},
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
             GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
@@ -13,7 +13,11 @@ use windows::{
                 IShellItem, IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName,
                 SHDefExtractIconW, SIIGBF_ICONONLY,
             },
-            WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
+            WindowsAndMessaging::{
+                DestroyIcon, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, HICON,
+                ICON_BIG, ICON_SMALL, ICON_SMALL2, ICONINFO, IsWindow, SMTO_ABORTIFHUNG,
+                SendMessageTimeoutW, WM_GETICON,
+            },
         },
     },
     core::{GUID, HSTRING, Interface},
@@ -215,6 +219,48 @@ fn icon_at(path: &str, index: i32, size: u32) -> Option<IconImage> {
     }
     let icon = OwnedIcon(icon);
     icon_image(icon.0)
+}
+
+/// Extracts the live icon handle assigned to an open window (`WM_GETICON` / class icon).
+#[must_use]
+pub fn window_icon(hwnd: isize, _size: u32) -> Option<IconImage> {
+    let window = HWND(hwnd as *mut _);
+    // SAFETY: Read-only window icon queries with short timeout so hung windows cannot stall.
+    unsafe {
+        if !IsWindow(Some(window)).as_bool() {
+            return None;
+        }
+        for variant in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+            let mut result = 0usize;
+            if SendMessageTimeoutW(
+                window,
+                WM_GETICON,
+                WPARAM(variant as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                60,
+                Some(&mut result),
+            )
+            .0 != 0
+                && result != 0
+            {
+                let hicon = HICON(result as *mut _);
+                if let Some(img) = icon_image(hicon) {
+                    return Some(img);
+                }
+            }
+        }
+        for index in [GCLP_HICON, GCLP_HICONSM] {
+            let raw = GetClassLongPtrW(window, index);
+            if raw != 0 {
+                let hicon = HICON(raw as *mut _);
+                if let Some(img) = icon_image(hicon) {
+                    return Some(img);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The pixels of `icon`, premultiplied; `None` for a monochrome icon. The

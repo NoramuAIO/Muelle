@@ -263,6 +263,7 @@ pub enum UiLanguage {
     Bengali,
     Portuguese,
     Russian,
+    Turkish,
 }
 
 /// The Windows display language, or English when Muelle has no text in it.
@@ -284,6 +285,7 @@ fn ui_language_from_id(language: u16) -> UiLanguage {
         0x45 => UiLanguage::Bengali,
         0x16 => UiLanguage::Portuguese,
         0x19 => UiLanguage::Russian,
+        0x1F => UiLanguage::Turkish,
         _ => UiLanguage::English,
     }
 }
@@ -394,6 +396,7 @@ mod language_tests {
             (0x0816, UiLanguage::Portuguese),
             (0x0419, UiLanguage::Russian),
             (0x0819, UiLanguage::Russian),
+            (0x041F, UiLanguage::Turkish),
             (0x0407, UiLanguage::English),
         ] {
             assert_eq!(ui_language_from_id(id), expected, "LANGID {id:04x}");

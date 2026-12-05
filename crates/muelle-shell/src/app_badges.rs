@@ -15,7 +15,6 @@
 
 use std::{
     collections::HashMap,
-    ffi::{CString, c_char, c_int, c_void},
     sync::{
         Arc, Mutex, PoisonError,
         mpsc::{self, RecvTimeoutError},
@@ -24,14 +23,12 @@ use std::{
     time::Duration,
 };
 
-use windows::{
-    Win32::{
-        Foundation::{HMODULE, HWND, LPARAM, WPARAM},
-        System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-        UI::WindowsAndMessaging::PostMessageW,
-    },
-    core::{PCSTR, w},
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::PostMessageW,
 };
+
+use crate::winsqlite::Database;
 
 /// How often the thread asks whether the database changed.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -101,7 +98,7 @@ impl Watch {
             .name("muelle-badges".into())
             .spawn(move || {
                 crate::power::set_thread_efficiency(true);
-                let Some(database) = Database::open(&path) else {
+                let Some(database) = open_badges_database(&path) else {
                     let _ = ready.send(false);
                     return;
                 };
@@ -111,7 +108,7 @@ impl Watch {
                     let now = database.data_version();
                     if now.is_some() && now != version {
                         version = now;
-                        if let Some(read) = database.badges() {
+                        if let Some(read) = read_badges(&database) {
                             let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
                             if *current != read {
                                 *current = read;
@@ -175,186 +172,29 @@ fn database_path() -> Option<String> {
     ))
 }
 
-const SQLITE_OK: c_int = 0;
-const SQLITE_ROW: c_int = 100;
-const SQLITE_OPEN_READONLY: c_int = 0x01;
-const SQLITE_OPEN_URI: c_int = 0x40;
-const SQLITE_OPEN_NOMUTEX: c_int = 0x8000;
-
-/// What `GetProcAddress` gives, before it is cast to the real signature.
-type Symbol = unsafe extern "system" fn() -> isize;
-type OpenV2 =
-    unsafe extern "system" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
-type PrepareV2 = unsafe extern "system" fn(
-    *mut c_void,
-    *const c_char,
-    c_int,
-    *mut *mut c_void,
-    *mut *const c_char,
-) -> c_int;
-type Step = unsafe extern "system" fn(*mut c_void) -> c_int;
-type ColumnInt64 = unsafe extern "system" fn(*mut c_void, c_int) -> i64;
-type ColumnBlob = unsafe extern "system" fn(*mut c_void, c_int) -> *const c_void;
-type ColumnBytes = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
-type Finalize = unsafe extern "system" fn(*mut c_void) -> c_int;
-type Close = unsafe extern "system" fn(*mut c_void) -> c_int;
-type BusyTimeout = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
-
-/// The few calls of Windows' SQLite this needs.
-struct Sqlite {
-    open_v2: OpenV2,
-    prepare_v2: PrepareV2,
-    step: Step,
-    column_int64: ColumnInt64,
-    column_blob: ColumnBlob,
-    column_bytes: ColumnBytes,
-    finalize: Finalize,
-    close: Close,
-    busy_timeout: BusyTimeout,
+fn open_badges_database(path: &str) -> Option<Database> {
+    let database = Database::open_readonly(path)?;
+    read_badges(&database)?;
+    Some(database)
 }
 
-impl Sqlite {
-    fn load() -> Option<Self> {
-        // SAFETY: Loads a library from System32 only; each symbol is cast to
-        // the signature SQLite documents for it.
-        unsafe {
-            let library: HMODULE =
-                LoadLibraryExW(w!("winsqlite3.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
-            let symbol = |name: &[u8]| GetProcAddress(library, PCSTR(name.as_ptr()));
-            Some(Self {
-                open_v2: std::mem::transmute::<Symbol, OpenV2>(symbol(b"sqlite3_open_v2\0")?),
-                prepare_v2: std::mem::transmute::<Symbol, PrepareV2>(symbol(
-                    b"sqlite3_prepare_v2\0",
-                )?),
-                step: std::mem::transmute::<Symbol, Step>(symbol(b"sqlite3_step\0")?),
-                column_int64: std::mem::transmute::<Symbol, ColumnInt64>(symbol(
-                    b"sqlite3_column_int64\0",
-                )?),
-                column_blob: std::mem::transmute::<Symbol, ColumnBlob>(symbol(
-                    b"sqlite3_column_blob\0",
-                )?),
-                column_bytes: std::mem::transmute::<Symbol, ColumnBytes>(symbol(
-                    b"sqlite3_column_bytes\0",
-                )?),
-                finalize: std::mem::transmute::<Symbol, Finalize>(symbol(b"sqlite3_finalize\0")?),
-                close: std::mem::transmute::<Symbol, Close>(symbol(b"sqlite3_close\0")?),
-                busy_timeout: std::mem::transmute::<Symbol, BusyTimeout>(symbol(
-                    b"sqlite3_busy_timeout\0",
-                )?),
-            })
-        }
-    }
-}
-
-/// A read-only connection to the notification database.
-struct Database {
-    sqlite: Sqlite,
-    connection: *mut c_void,
-}
-
-impl Database {
-    fn open(path: &str) -> Option<Self> {
-        let sqlite = Sqlite::load()?;
-        let uri = CString::new(format!("file:{}?mode=ro", path.replace('\\', "/"))).ok()?;
-        let mut connection = std::ptr::null_mut();
-        // SAFETY: The URI is a valid C string; the connection is closed in Drop.
-        let result = unsafe {
-            (sqlite.open_v2)(
-                uri.as_ptr(),
-                &mut connection,
-                SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX,
-                std::ptr::null(),
-            )
-        };
-        let database = Self { sqlite, connection };
-        if result != SQLITE_OK || connection.is_null() {
-            return None;
-        }
-        // SAFETY: A live connection. The service may hold a write briefly.
-        unsafe { (database.sqlite.busy_timeout)(database.connection, 200) };
-        // Only a database with the expected tables is read at all.
-        database.badges()?;
-        Some(database)
-    }
-
-    /// Runs `sql`, calling `row` for each result row.
-    fn query(&self, sql: &str, mut row: impl FnMut(&Self, *mut c_void)) -> Option<()> {
-        let sql = CString::new(sql).ok()?;
-        let mut statement = std::ptr::null_mut();
-        // SAFETY: A live connection and a valid statement, finalized below.
-        unsafe {
-            if (self.sqlite.prepare_v2)(
-                self.connection,
-                sql.as_ptr(),
-                -1,
-                &mut statement,
-                std::ptr::null_mut(),
-            ) != SQLITE_OK
+fn read_badges(database: &Database) -> Option<HashMap<String, Badge>> {
+    let mut badges = HashMap::new();
+    database.query(
+        "SELECT h.PrimaryId, n.Payload FROM Notification n \
+         JOIN NotificationHandler h ON h.RecordId = n.HandlerId \
+         WHERE n.Type = 'badge'",
+        |database, statement| {
+            let app = database.text(statement, 0);
+            if let Some(badge) = parse(&database.text(statement, 1))
+                && !app.is_empty()
             {
-                return None;
+                badges.insert(app, badge);
             }
-            while (self.sqlite.step)(statement) == SQLITE_ROW {
-                row(self, statement);
-            }
-            (self.sqlite.finalize)(statement);
-        }
-        Some(())
-    }
-
-    /// Text or blob column `index` of the current row, as a string.
-    fn text(&self, statement: *mut c_void, index: c_int) -> String {
-        // SAFETY: The pointer and length come from SQLite for the current
-        // row and are read before the next step.
-        unsafe {
-            let data = (self.sqlite.column_blob)(statement, index);
-            let len = (self.sqlite.column_bytes)(statement, index);
-            if data.is_null() || len <= 0 {
-                return String::new();
-            }
-            String::from_utf8_lossy(std::slice::from_raw_parts(data.cast::<u8>(), len as usize))
-                .into_owned()
-        }
-    }
-
-    /// Changes whenever another process writes to the database.
-    fn data_version(&self) -> Option<i64> {
-        let mut version = None;
-        self.query("PRAGMA data_version", |database, statement| {
-            // SAFETY: Column 0 of the current row.
-            version = Some(unsafe { (database.sqlite.column_int64)(statement, 0) });
-        })?;
-        version
-    }
-
-    /// Each app's current badge, by its AppUserModelID.
-    fn badges(&self) -> Option<HashMap<String, Badge>> {
-        let mut badges = HashMap::new();
-        self.query(
-            "SELECT h.PrimaryId, n.Payload FROM Notification n \
-             JOIN NotificationHandler h ON h.RecordId = n.HandlerId \
-             WHERE n.Type = 'badge'",
-            |database, statement| {
-                let app = database.text(statement, 0);
-                if let Some(badge) = parse(&database.text(statement, 1))
-                    && !app.is_empty()
-                {
-                    badges.insert(app, badge);
-                }
-            },
-        )?;
-        Some(badges)
-    }
+        },
+    )?;
+    Some(badges)
 }
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        // SAFETY: Our own connection, closed once.
-        unsafe { (self.sqlite.close)(self.connection) };
-    }
-}
-
-// SAFETY: The connection is used only by the thread that owns the Database.
-unsafe impl Send for Database {}
 
 #[cfg(test)]
 mod tests {
@@ -384,11 +224,11 @@ mod tests {
     #[ignore = "reads the local Windows notification database"]
     fn the_notification_database_reads_here() -> Result<(), &'static str> {
         let path = database_path().ok_or("LOCALAPPDATA")?;
-        let database = Database::open(&path).ok_or("unreadable database")?;
+        let database = open_badges_database(&path).ok_or("unreadable database")?;
         assert!(database.data_version().is_some());
         println!(
             "badges: {}",
-            database.badges().map_or(0, |badges| badges.len())
+            read_badges(&database).map_or(0, |badges| badges.len())
         );
         Ok(())
     }

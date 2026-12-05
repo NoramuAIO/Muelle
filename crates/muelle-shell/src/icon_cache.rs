@@ -66,18 +66,27 @@ impl IconCache {
         self.get_variant(id, "", size)
     }
 
-    /// Like [`get`](Self::get), but stores each `variant` separately for items
-    /// whose icon depends on their state, such as an empty or full recycle bin.
-    pub fn get_variant(&self, id: &str, variant: &str, size: u32) -> Result<AppVisual, IconError> {
-        if let Some(profile) = crate::browser_profiles::Profile::parse(id) {
-            return self.profile_visual(id, &profile, size);
+    /// Returns a valid cached icon on disk without invoking COM or Windows shell extraction.
+    #[must_use]
+    pub fn get_cached(&self, id: &str, size: u32) -> Option<IconImage> {
+        if crate::browser_profiles::Profile::parse(id).is_some() {
+            return None;
         }
-        // A program pinned from a shortcut Muelle keeps shows that shortcut's
-        // name and icon ("Launch Hidden", not "Windows Based Script Host"),
-        // as the taskbar does. Part of the key, so replacing or removing the
-        // shortcut never shows a stale label.
+        let (_, path, _, stamp) = self.resolve_entry(id, "", size);
+        fs::read(&path)
+            .ok()
+            .and_then(|bytes| decode(&bytes, stamp))
+            .map(|visual| visual.icon)
+    }
+
+    fn resolve_entry(
+        &self,
+        id: &str,
+        variant: &str,
+        size: u32,
+    ) -> (String, PathBuf, Option<(String, i32)>, u64) {
         let kept = crate::pins::kept_shortcut_for(id);
-        let source = kept.as_deref().unwrap_or(id);
+        let source = kept.as_deref().unwrap_or(id).to_owned();
         // A Store app's logo has a form for light taskbars (see
         // `icons::load_icon`): each theme keeps its own entry.
         let theme = if source.starts_with(crate::tracker::APPS_FOLDER)
@@ -95,19 +104,29 @@ impl IconCache {
             .then(|| recycle_bin::icon_location(variant == recycle_bin::FULL))
             .flatten();
         let stamp = bin_icon.as_ref().map_or_else(
-            || stamp_of(source),
+            || stamp_of(&source),
             |(file, index)| location_stamp(file, *index),
         );
+        (source, path, bin_icon, stamp)
+    }
+
+    /// Like [`get`](Self::get), but stores each `variant` separately for items
+    /// whose icon depends on their state, such as an empty or full recycle bin.
+    pub fn get_variant(&self, id: &str, variant: &str, size: u32) -> Result<AppVisual, IconError> {
+        if let Some(profile) = crate::browser_profiles::Profile::parse(id) {
+            return self.profile_visual(id, &profile, size);
+        }
+        let (source, path, bin_icon, stamp) = self.resolve_entry(id, variant, size);
         if let Some(cached) = fs::read(&path).ok().and_then(|bytes| decode(&bytes, stamp)) {
             return Ok(cached);
         }
 
         let icon = match &bin_icon {
             Some((file, index)) => load_icon_at(file, *index, size)?,
-            None => load_icon(source, size)?,
+            None => load_icon(&source, size)?,
         };
         let visual = AppVisual {
-            name: display_name(source),
+            name: display_name(&source),
             icon,
             unbadged: None,
             avatar: None,

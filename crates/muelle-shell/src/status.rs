@@ -438,8 +438,14 @@ fn dword(key: PCWSTR, value: &str) -> Option<u32> {
 pub fn alt_tab_lists_more_than_windows(edge_open: bool) -> bool {
     // Absent means the default: three Edge tabs, this desktop only.
     let tabs = dword(ADVANCED, "MultiTaskingAltTabFilter").unwrap_or(2) != 3;
-    let all_desktops = dword(ADVANCED, "VirtualDesktopAltTabFilter").unwrap_or(1) == 0;
+    let all_desktops = alt_tab_uses_all_desktops();
     (tabs && edge_open) || all_desktops
+}
+
+/// Returns `true` only when Windows Alt+Tab includes windows from all virtual desktops.
+#[must_use]
+pub fn alt_tab_uses_all_desktops() -> bool {
+    dword(ADVANCED, "VirtualDesktopAltTabFilter").unwrap_or(1) == 0
 }
 
 /// Read at startup and when Windows reports a preference change. A value

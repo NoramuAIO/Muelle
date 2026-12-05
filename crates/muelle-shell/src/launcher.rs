@@ -13,7 +13,10 @@ use windows::{
         System::{
             Com::CoTaskMemFree,
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode},
-            Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{
+                AttachThreadInput, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -26,12 +29,13 @@ use windows::{
                 SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
             },
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow,
-                GetShellWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-                IsWindow, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE,
-                SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-                SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
-                ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WM_NULL, WS_EX_TOPMOST,
+                ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, FindWindowW, GWL_EXSTYLE,
+                GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
+                GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+                SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+                SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+                SwitchToThisWindow, WM_CLOSE, WM_NULL, WS_EX_TOPMOST,
             },
         },
     },
@@ -48,7 +52,9 @@ pub struct LaunchError {
 /// The dock never takes the focus, so Windows may refuse the foreground to the
 /// app it starts and open it behind other windows. The click that asked for it
 /// was the dock's, which lets the dock hand that right on.
-pub(crate) fn allow_foreground() {
+/// Grants foreground activation privilege so Muelle popups and launched apps
+/// reliably receive keyboard/window focus.
+pub fn allow_foreground() {
     // SAFETY: No pointers; failure only means Windows keeps its default.
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -529,6 +535,61 @@ pub fn activate(windows: &[isize]) {
     });
 }
 
+/// Brings a window selected from a keyboard/mouse switcher (`Alt+Tab` or `Win+Tab`)
+/// reliably into foreground even when Windows' foreground lock or thread input
+/// separation would reject plain `SetForegroundWindow`.
+pub fn activate_switched(windows: &[isize]) {
+    if let Some(panel) = flyouts::foreground() {
+        let _ = flyouts::dismiss(panel);
+    }
+    allow_foreground();
+    activate_with(windows, |front| {
+        // SAFETY: `activate_with` verifies `front` is a live visible HWND.
+        unsafe { force_bring_to_front(front) }
+    });
+}
+
+/// Attaches foreground input queue briefly so `Alt+Tab` / `Win+Tab` commits
+/// activate background, Electron, UWP, or cross-desktop windows as reliably as a mouse click.
+unsafe fn force_bring_to_front(hwnd: HWND) -> bool {
+    // SAFETY: Validated HWND; thread attachments are always paired and detached.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        let our_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let attached_fg =
+            fg_tid != 0 && fg_tid != our_tid && AttachThreadInput(our_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != our_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(our_tid, target_tid, true).as_bool();
+
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = BringWindowToTop(hwnd);
+        let mut ok = SetForegroundWindow(hwnd).as_bool();
+        if !ok || GetForegroundWindow() != hwnd {
+            SwitchToThisWindow(hwnd, true);
+            ok = SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd;
+        }
+
+        if attached_target {
+            let _ = AttachThreadInput(our_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(our_tid, fg_tid, false);
+        }
+        ok
+    }
+}
+
 fn activate_with(windows: &[isize], request_focus: impl FnOnce(HWND) -> bool) {
     let handles = || windows.iter().map(|&raw| HWND(raw as *mut _));
     // SAFETY: Requests targeting another process are queued, so its hung UI
@@ -544,8 +605,10 @@ fn activate_with(windows: &[isize], request_focus: impl FnOnce(HWND) -> bool) {
         else {
             return;
         };
-        if IsIconic(front).as_bool() && !ShowWindowAsync(front, SW_RESTORE).as_bool() {
-            // As in native Alt+Tab, this also restores elevated applications.
+        if (IsIconic(front).as_bool() || crate::tracker::is_cloaked(front))
+            && !ShowWindowAsync(front, SW_RESTORE).as_bool()
+        {
+            // As in native Alt+Tab, this also restores elevated and cross-desktop applications.
             SwitchToThisWindow(front, true);
         }
         // Restoration and focus are separate requests. A transient shell
