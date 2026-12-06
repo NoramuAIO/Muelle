@@ -34,12 +34,13 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow,
-                HWND_TOPMOST, MA_NOACTIVATE, PostMessageW, RegisterClassW, SW_SHOWNOACTIVATE,
-                SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
-                WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassW,
+                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow,
+                SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+                WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR,
+                WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -146,6 +147,7 @@ pub enum CenterAction {
     ClearAll,
     OpenSettings,
     DismissItem(i64),
+    DismissEmpty,
     JumpToday,
     PrevMonth,
     NextMonth,
@@ -462,6 +464,7 @@ pub struct NotificationCenter {
     scroll_offset: f32,
     scroll_visual: Option<ContainerVisual>,
     pressed: Option<CenterAction>,
+    pressed_empty: bool,
     layout: CenterLayout,
 }
 
@@ -514,6 +517,7 @@ impl NotificationCenter {
             scroll_offset: 0.0,
             scroll_visual: None,
             pressed: None,
+            pressed_empty: false,
             layout,
         };
         center.rebuild(gfx, state, timer)?;
@@ -529,16 +533,17 @@ impl NotificationCenter {
     }
 
     fn show(&mut self) {
-        // SAFETY: Show without focus activation flicker, then take focus + capture for outside dismissal.
+        // SAFETY: Show without focus activation flicker, then take focus without idle SetCapture
+        // so WM_SETCURSOR tracks zones accurately and outside clicks trigger WA_INACTIVE cleanly.
         unsafe {
             self.previous = GetForegroundWindow();
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             let _ = SetForegroundWindow(self.hwnd);
             if GetForegroundWindow() == self.hwnd {
                 let _ = SetFocus(Some(self.hwnd));
-                SetCapture(self.hwnd);
             }
         }
+        crate::cursor::refresh(self.hwnd);
     }
 
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
@@ -680,6 +685,7 @@ impl NotificationCenter {
     pub fn handle_press(&mut self, point: POINT, state: &NotificationState) {
         let visible = self.visible_items(state);
         self.pressed = self.layout.hit(point, self.scroll_offset, &visible);
+        self.pressed_empty = self.pressed.is_none();
     }
 
     pub fn handle_release(
@@ -687,9 +693,14 @@ impl NotificationCenter {
         point: POINT,
         state: &NotificationState,
     ) -> Option<CenterAction> {
-        let pressed = self.pressed.take()?;
+        let empty = std::mem::take(&mut self.pressed_empty);
+        let pressed = self.pressed.take();
         let visible = self.visible_items(state);
-        (self.layout.hit(point, self.scroll_offset, &visible) == Some(pressed)).then_some(pressed)
+        let hit = self.layout.hit(point, self.scroll_offset, &visible);
+        if let Some(action) = pressed {
+            return (hit == Some(action)).then_some(action);
+        }
+        (empty && hit.is_none()).then_some(CenterAction::DismissEmpty)
     }
 
     fn build_visuals(
@@ -1411,6 +1422,7 @@ fn create_window(bounds: RECT) -> Result<HWND> {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -1469,11 +1481,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             if !contains(rect, point) {
                 post(hwnd, ACTION_CLOSE);
             } else if msg == WM_LBUTTONDOWN {
+                unsafe {
+                    SetCapture(hwnd);
+                }
                 post(hwnd, ACTION_PRESS_FLAG - (l.0 as u32 as isize));
             }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
+            unsafe {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
             post(hwnd, l.0 as u32 as isize);
             return LRESULT(0);
         }
@@ -1487,7 +1507,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             post(hwnd, ACTION_CLOSE);
             return LRESULT(0);
         }
-        WM_MOUSEMOVE => return LRESULT(0),
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
+            return LRESULT(0);
+        }
         WM_CHAR => return LRESULT(0),
         WM_SETCURSOR => {
             if let Some(res) = handle_set_cursor(hwnd, l) {

@@ -482,6 +482,13 @@ pub(crate) enum Outside {
         bar: RECT,
     },
     ToggleTaskView,
+    ToggleHiddenIcons {
+        screen: RECT,
+        anchor_x: i32,
+        bar_bottom: i32,
+        system_anchor: (i32, i32),
+        promoted: crate::tray::Snapshot,
+    },
     ToggleAccessoryWidget {
         screen: RECT,
         anchor_x: i32,
@@ -857,6 +864,9 @@ pub(crate) struct App {
     media: Option<Arc<media::Watch>>,
     notif_center: Option<NotificationCenter>,
     notif_state: NotificationState,
+    toast_watch: Option<crate::toast_notifications::ToastWatch>,
+    toast_overlay: Option<crate::toast_notifications::ToastOverlay>,
+    hidden_icons: Option<crate::hidden_icons::HiddenIconsWidget>,
     focus_timer: FocusTimer,
     start_menu: Option<StartMenu>,
     start_apps: Option<Vec<muelle_shell::apps::AppEntry>>,

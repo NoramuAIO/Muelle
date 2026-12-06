@@ -472,6 +472,15 @@ export function App() {
     update({ startMenuCustomCategories: existing.filter((cat) => cat.id !== id) });
   }, [config, update]);
 
+  const toggleHiddenBuiltinCategory = useCallback((id: string) => {
+    if (!config) return;
+    const existing = config.startMenuHiddenCategories ?? [];
+    const next = existing.includes(id)
+      ? existing.filter((item) => item !== id)
+      : [...existing, id];
+    update({ startMenuHiddenCategories: next });
+  }, [config, update]);
+
   const changeAutostart = useCallback((enabled: boolean) => {
     setAutostartState(enabled);
     setAutostart(enabled).catch((error) => {
@@ -868,6 +877,13 @@ export function App() {
                     onChange={(dockMediaControls) => update({ dockMediaControls })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="indicators" />} label={t.dockSyncTaskbarPins} hint={t.dockSyncTaskbarPinsHint}>
+                  <Toggle
+                    label={t.dockSyncTaskbarPins}
+                    checked={config.dockSyncTaskbarPins ?? false}
+                    onChange={(dockSyncTaskbarPins) => update({ dockSyncTaskbarPins })}
+                  />
+                </Row>
               </Card>
               <div id="weather-settings">
                 <WeatherSettings config={config} texts={t} onChange={update} />
@@ -1018,6 +1034,13 @@ export function App() {
                     })}
                   </div>
                 </SubRow>
+                <SubRow label={t.startMenuDirectUninstall} hint={t.startMenuDirectUninstallHint} open={config.startMenuCustom ?? true}>
+                  <Toggle
+                    label={t.startMenuDirectUninstall}
+                    checked={config.startMenuDirectUninstall ?? false}
+                    onChange={(startMenuDirectUninstall) => update({ startMenuDirectUninstall })}
+                  />
+                </SubRow>
                 <SubRow label={t.startMenuCategoryShowAll} hint={t.startMenuCategoryShowAllHint} open={config.startMenuCustom ?? true}>
                   <Toggle
                     label={t.startMenuCategoryShowAll}
@@ -1053,6 +1076,33 @@ export function App() {
                       <button type="button" className="push" onClick={createCustomCategory}>
                         {t.startMenuCustomCategoryAdd}
                       </button>
+                    </div>
+                    <div className="category-builtin-list" aria-label={t.startMenuBuiltInCategories}>
+                      {(
+                        [
+                          ["productivity", t.startCatProductivity],
+                          ["developer", t.startCatDeveloper],
+                          ["creativity", t.startCatCreativity],
+                          ["utilities", t.startCatUtilities],
+                          ["other", t.startCatOther],
+                        ] as const
+                      ).map(([id, catLabel]) => {
+                        const hidden = (config.startMenuHiddenCategories ?? []).includes(id);
+                        return (
+                          <div key={id} className="category-card">
+                            <div className="category-card-head">
+                              <div className="category-card-meta">
+                                <strong>{catLabel}</strong>
+                              </div>
+                              <div className="category-card-actions">
+                                <button type="button" className="push" onClick={() => toggleHiddenBuiltinCategory(id)}>
+                                  {hidden ? t.startMenuCategoryRestore : t.startMenuCategoryHide}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                     {(config.startMenuCustomCategories ?? []).map((cat) => {
                       const editing = editingCategoryId === cat.id;
@@ -1105,6 +1155,13 @@ export function App() {
                       );
                     })}
                   </div>
+                </SubRow>
+                <SubRow label={t.startMenuDirectUninstall} hint={t.startMenuDirectUninstallHint} open={config.startMenuCustom ?? true}>
+                  <Toggle
+                    label={t.startMenuDirectUninstall}
+                    checked={config.startMenuDirectUninstall ?? false}
+                    onChange={(startMenuDirectUninstall) => update({ startMenuDirectUninstall })}
+                  />
                 </SubRow>
                 <SubRow label={t.startMenuThemeSame} hint={t.startMenuThemeSameHint} open={config.startMenuCustom ?? true}>
                   <Toggle
@@ -1447,6 +1504,13 @@ export function App() {
                 </SubRow>
               </Card>
               <Card title={t.notificationCenterTitle}>
+                <Row icon={<SettingIcon name="notifications" />} label={t.notificationsCustomToasts} hint={t.notificationsCustomToastsHint}>
+                  <Toggle
+                    label={t.notificationsCustomToasts}
+                    checked={config.notificationsCustomToasts ?? true}
+                    onChange={(notificationsCustomToasts) => update({ notificationsCustomToasts })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="notifications" />} label={t.menuBarNotificationCenter} hint={t.menuBarNotificationCenterHint}>
                   <Toggle
                     label={t.menuBarNotificationCenter}

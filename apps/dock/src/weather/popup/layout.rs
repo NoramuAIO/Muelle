@@ -31,11 +31,13 @@ impl Layout {
         }
     }
 
-    pub fn interactive_zones(
+    pub fn interactive_zones_for(
         &self,
         has_data: bool,
         previous_hours: bool,
         next_hours: bool,
+        hours_count: usize,
+        days_count: usize,
     ) -> Vec<(RECT, HoverCursor)> {
         let mut zones = vec![
             (self.scaled_rect(326.0, 14.0, 36.0, 24.0), HoverCursor::Hand),
@@ -56,11 +58,11 @@ impl Layout {
                 HoverCursor::Hand,
             ));
         }
-        for i in 0..6 {
+        for i in 0..hours_count.min(6) {
             let x = 18.0 + i as f32 * 64.0;
             zones.push((self.scaled_rect(x, 202.0, 60.0, 96.0), HoverCursor::Hand));
         }
-        for i in 0..5 {
+        for i in 0..days_count.min(5) {
             let y = 350.0 + i as f32 * 30.0;
             zones.push((self.scaled_rect(24.0, y, 368.0, 29.0), HoverCursor::Hand));
         }
@@ -242,6 +244,9 @@ mod tests {
         );
         assert_eq!(layout.hit(POINT { x: 40, y: 383 }, true), Some(Hit::Day(1)));
         // Exact zone count: 2 header + 1 prev + 1 next + 6 hours + 5 days = 15 zones.
-        assert_eq!(layout.interactive_zones(true, true, true).len(), 15);
+        assert_eq!(
+            layout.interactive_zones_for(true, true, true, 6, 5).len(),
+            15
+        );
     }
 }

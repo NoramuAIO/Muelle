@@ -127,4 +127,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "Pencere ara",
     task_view_empty: "Eşleşen pencere yok",
     task_view_move_to: "Taşı",
+    hidden_icons_title: "Gizli Simgeler",
+    hidden_icons_empty: "Gizli tepsi simgesi yok",
+    hidden_icons_native: "Sistem tepsisi",
 };

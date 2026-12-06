@@ -161,6 +161,19 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
                 bar.dismiss_island(&app.gfx)?;
                 return Ok(Some(Outside::ToggleTaskView));
             }
+            if let Some((screen, anchor_x, bar_bottom, system_anchor)) =
+                bar.hidden_icons_anchor(x, y)
+            {
+                let promoted = bar.tray_snapshot();
+                bar.dismiss_island(&app.gfx)?;
+                return Ok(Some(Outside::ToggleHiddenIcons {
+                    screen,
+                    anchor_x,
+                    bar_bottom,
+                    system_anchor,
+                    promoted,
+                }));
+            }
             if acc_popup
                 && let Some((screen, anchor_x, bar_bottom)) = bar.accessory_widget_anchor(x, y)
             {
@@ -261,6 +274,19 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                         if custom_wt && bar.task_view_anchor(x, y) {
                             bar.dismiss_island(&gfx)?;
                             return Ok(Some(Outside::ToggleTaskView));
+                        }
+                        if let Some((screen, anchor_x, bar_bottom, system_anchor)) =
+                            bar.hidden_icons_anchor(x, y)
+                        {
+                            let promoted = bar.tray_snapshot();
+                            bar.dismiss_island(&gfx)?;
+                            return Ok(Some(Outside::ToggleHiddenIcons {
+                                screen,
+                                anchor_x,
+                                bar_bottom,
+                                system_anchor,
+                                promoted,
+                            }));
                         }
                         if acc_popup
                             && let Some((screen, anchor_x, bar_bottom)) =
@@ -917,6 +943,18 @@ pub(super) unsafe extern "system" fn wndproc(
         crate::accessory_widget::POPUP_EVENT => with_app("dispositivos inalámbricos", |app| {
             app.accessory_widget_event(HWND(w.0 as *mut _), l.0)
         }),
+        crate::hidden_icons::POPUP_EVENT => with_app_then("iconos ocultos", |app| {
+            app.hidden_icons_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::toast_notifications::TOAST_ARRIVED => {
+            with_app("notificación nueva", |app| app.toast_arrived(l.0))
+        }
+        crate::toast_notifications::POPUP_EVENT => with_app_then("aviso de notificación", |app| {
+            app.toast_event(HWND(w.0 as *mut _), l.0)
+        }),
+        WM_TIMER if w.0 == crate::toast_notifications::TICK_TIMER => {
+            with_app("temporizador de avisos", App::toast_tick)
+        }
         crate::alt_tab::POPUP_EVENT => with_app_then("cambiador de ventanas", |app| {
             app.alt_tab_window_event(HWND(w.0 as *mut _), l.0)
         }),

@@ -405,4 +405,98 @@ impl App {
         }
         Ok(())
     }
+
+    pub(super) fn toggle_hidden_icons(
+        &mut self,
+        screen: RECT,
+        anchor_x: i32,
+        bar_bottom: i32,
+        system_anchor: (i32, i32),
+        promoted: crate::tray::Snapshot,
+    ) -> Result<()> {
+        if self.hidden_icons.take().is_some() {
+            return Ok(());
+        }
+        if !self.config.menu_bar {
+            return Ok(());
+        }
+        self.dismiss_floating_panels(false);
+        let scale = monitor_at(POINT {
+            x: anchor_x,
+            y: bar_bottom.saturating_sub(4),
+        })
+        .map_or(1.0, |m| m.scale);
+        let icons = crate::tray::hidden_icons_snapshot(&promoted);
+        let widget = crate::hidden_icons::HiddenIconsWidget::open(
+            &self.gfx,
+            screen,
+            anchor_x,
+            bar_bottom,
+            system_anchor,
+            scale,
+            crate::appearance::menu_bar(),
+            icons,
+        )?;
+        self.hidden_icons = Some(widget);
+        Ok(())
+    }
+
+    pub(super) fn hidden_icons_event(&mut self, hwnd: HWND, raw: isize) -> Result<Option<Outside>> {
+        if !self.hidden_icons.as_ref().is_some_and(|w| w.hwnd() == hwnd) {
+            return Ok(None);
+        }
+        match crate::hidden_icons::decode(raw) {
+            DecodedEvent::Close | DecodedEvent::CloseAll => {
+                self.hidden_icons = None;
+            }
+            DecodedEvent::Press(point) => {
+                if let Some(widget) = &mut self.hidden_icons {
+                    widget.handle_press(point);
+                }
+            }
+            DecodedEvent::Release(point) => {
+                let action = self
+                    .hidden_icons
+                    .as_mut()
+                    .and_then(|w| w.handle_release(point));
+                match action {
+                    Some(crate::hidden_icons::HiddenIconAction::ActivateIcon(index)) => {
+                        let hwnds = self
+                            .hidden_icons
+                            .as_ref()
+                            .and_then(|w| w.icons.get(index))
+                            .map(|icon| icon.hwnds.clone())
+                            .unwrap_or_default();
+                        let sys_anchor = self
+                            .hidden_icons
+                            .as_ref()
+                            .map_or((0, 0), |w| w.system_anchor);
+                        self.hidden_icons = None;
+                        if !hwnds.is_empty() {
+                            return Ok(Some(Outside::Activate(hwnds)));
+                        }
+                        muelle_shell::launcher::toggle_hidden_icons(sys_anchor);
+                    }
+                    Some(crate::hidden_icons::HiddenIconAction::OpenSystemOverflow) => {
+                        let sys_anchor = self
+                            .hidden_icons
+                            .as_ref()
+                            .map_or((0, 0), |w| w.system_anchor);
+                        self.hidden_icons = None;
+                        muelle_shell::launcher::toggle_hidden_icons(sys_anchor);
+                    }
+                    Some(crate::hidden_icons::HiddenIconAction::OpenSettings) => {
+                        self.hidden_icons = None;
+                        return Ok(Some(Outside::Open("ms-settings:taskbar".into())));
+                    }
+                    Some(crate::hidden_icons::HiddenIconAction::DismissEmpty) => {
+                        self.hidden_icons = None;
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
 }

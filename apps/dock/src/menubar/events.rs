@@ -371,6 +371,36 @@ impl MenuBar {
         Some((screen, self.bounds))
     }
 
+    /// If `(x, y)` hits the Hidden Icons chevron button in the menu bar, returns
+    /// `(display, anchor_x, bar_bottom, system_anchor)`.
+    pub fn hidden_icons_anchor(&self, x: f32, y: f32) -> Option<(RECT, i32, i32, (i32, i32))> {
+        let height = (self.bounds.bottom - self.bounds.top) as f32;
+        if y < 0.0 || y >= height {
+            return None;
+        }
+        let &(left, right, action) = self
+            .zones
+            .iter()
+            .find(|(left, right, _)| x >= *left && x < *right)?;
+        if action != Action::HiddenIcons {
+            return None;
+        }
+        let screen = self.look.as_ref().map_or(self.bounds, |look| look.screen);
+        let anchor_x = self.bounds.left + ((left + right) * 0.5).round() as i32;
+        Some((
+            screen,
+            anchor_x,
+            self.bounds.bottom,
+            (anchor_x, self.bounds.bottom),
+        ))
+    }
+
+    pub fn tray_snapshot(&self) -> tray::Snapshot {
+        self.tray
+            .as_ref()
+            .map_or_else(tray::Snapshot::default, tray::Watch::snapshot)
+    }
+
     /// If `(x, y)` hits Quick Settings in the menu bar, returns display + bar bounds.
     pub fn control_center_anchor(&self, x: f32, y: f32) -> Option<(RECT, RECT)> {
         let height = (self.bounds.bottom - self.bounds.top) as f32;

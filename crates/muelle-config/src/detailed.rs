@@ -115,6 +115,7 @@ pub struct DockDetailedConfig {
     pub show_separators: bool,
     pub hiding_background: Option<String>,
     pub hiding_opacity: Option<u8>,
+    pub sync_taskbar_pins: bool,
 }
 
 impl Default for DockDetailedConfig {
@@ -132,6 +133,7 @@ impl Default for DockDetailedConfig {
             show_separators: true,
             hiding_background: None,
             hiding_opacity: None,
+            sync_taskbar_pins: false,
         }
     }
 }
@@ -224,6 +226,7 @@ pub struct CalendarDetailedConfig {
     pub focus_default_minutes: u32,
     pub focus_step_minutes: u32,
     pub show_notifications: bool,
+    pub custom_toasts: bool,
     pub show_calendar: bool,
     pub show_focus: bool,
     pub week_start: WeekStart,
@@ -238,6 +241,7 @@ impl Default for CalendarDetailedConfig {
             focus_default_minutes: 25,
             focus_step_minutes: 5,
             show_notifications: true,
+            custom_toasts: true,
             show_calendar: true,
             show_focus: true,
             week_start: WeekStart::Monday,
@@ -274,6 +278,8 @@ pub struct StartDetailedConfig {
     pub category_show_all: bool,
     pub category_item_limit: u32,
     pub custom_categories: Vec<CustomStartCategory>,
+    pub hidden_categories: Vec<String>,
+    pub direct_uninstall: bool,
     pub category_widget_width_px: f32,
     pub category_widget_columns: usize,
     pub show_search: bool,
@@ -296,6 +302,8 @@ impl Default for StartDetailedConfig {
             category_show_all: false,
             category_item_limit: 6,
             custom_categories: Vec::new(),
+            hidden_categories: Vec::new(),
+            direct_uninstall: false,
             category_widget_width_px: 520.0,
             category_widget_columns: 4,
             show_search: true,
@@ -329,6 +337,7 @@ impl StartDetailedConfig {
             finite_or(self.category_widget_width_px, 520.0).clamp(360.0, 820.0);
         self.category_widget_columns = self.category_widget_columns.clamp(3, 8);
         self.custom_categories = crate::sanitize_custom_categories(self.custom_categories);
+        self.hidden_categories = crate::sanitize_hidden_categories(self.hidden_categories);
         self.pinned_max = crate::sanitize_pinned_max(self.pinned_max);
         self
     }
@@ -634,6 +643,7 @@ impl DetailedConfigs {
     /// Updates mirrored fields in `DetailedConfigs` from top-level `Config`.
     pub fn sync_from_config(&mut self, config: &Config) {
         self.calendar.show_notifications = config.notification_center_show_notifications;
+        self.calendar.custom_toasts = config.notifications_custom_toasts;
         self.calendar.show_calendar = config.notification_center_show_calendar;
         self.calendar.show_focus = config.notification_center_show_focus;
         self.calendar.week_start = config.notification_center_week_start;
@@ -642,6 +652,7 @@ impl DetailedConfigs {
             .hiding_background
             .clone_from(&config.dock_hiding_background);
         self.dock.hiding_opacity = config.dock_hiding_opacity;
+        self.dock.sync_taskbar_pins = config.dock_sync_taskbar_pins;
 
         self.start.enable_pins = config.start_menu_show_pinned;
         self.start.pinned_apps.clone_from(&config.start_menu_pinned);
@@ -652,6 +663,10 @@ impl DetailedConfigs {
         self.start
             .custom_categories
             .clone_from(&config.start_menu_custom_categories);
+        self.start
+            .hidden_categories
+            .clone_from(&config.start_menu_hidden_categories);
+        self.start.direct_uninstall = config.start_menu_direct_uninstall;
         self.start.show_search = config.start_menu_show_search;
         self.start.prioritize_frequent = config.start_menu_prioritize_frequent;
         self.start.show_footer = config.start_menu_show_footer;
@@ -694,6 +709,10 @@ impl DetailedConfigs {
             config.notification_center_show_notifications = self.calendar.show_notifications;
             changed = true;
         }
+        if self.calendar.custom_toasts != previous.calendar.custom_toasts {
+            config.notifications_custom_toasts = self.calendar.custom_toasts;
+            changed = true;
+        }
         if self.calendar.show_calendar != previous.calendar.show_calendar {
             config.notification_center_show_calendar = self.calendar.show_calendar;
             changed = true;
@@ -715,6 +734,10 @@ impl DetailedConfigs {
         }
         if self.dock.hiding_opacity != previous.dock.hiding_opacity {
             config.dock_hiding_opacity = self.dock.hiding_opacity;
+            changed = true;
+        }
+        if self.dock.sync_taskbar_pins != previous.dock.sync_taskbar_pins {
+            config.dock_sync_taskbar_pins = self.dock.sync_taskbar_pins;
             changed = true;
         }
         if self.menubar.keep_windows_below != previous.menubar.keep_windows_below {
@@ -764,6 +787,16 @@ impl DetailedConfigs {
             config
                 .start_menu_custom_categories
                 .clone_from(&self.start.custom_categories);
+            changed = true;
+        }
+        if self.start.hidden_categories != previous.start.hidden_categories {
+            config
+                .start_menu_hidden_categories
+                .clone_from(&self.start.hidden_categories);
+            changed = true;
+        }
+        if self.start.direct_uninstall != previous.start.direct_uninstall {
+            config.start_menu_direct_uninstall = self.start.direct_uninstall;
             changed = true;
         }
         if self.start.show_search != previous.start.show_search {

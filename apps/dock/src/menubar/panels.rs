@@ -19,10 +19,7 @@ use super::{
     Island, IslandAction, Look, MenuBar, ProgressControls, Span, UsageViewport, VolumeControls,
     VolumeTrack, glyph,
     island::{IslandGeometry, IslandProvider, track_title},
-    paint::{
-        add_panel_text, add_rounded_box, add_visual, draw_usage_row, retained_rounded_box, rgba,
-        usage_row_height,
-    },
+    paint::{add_panel_text, add_rounded_box, add_visual, draw_usage_row, rgba, usage_row_height},
 };
 
 impl MenuBar {
@@ -438,20 +435,17 @@ impl MenuBar {
                 geometry.control_fill(),
                 None,
             )?;
-            let (_, fill) = retained_rounded_box(
+            let fill = super::paint::retained_clipped_bar(
                 c,
                 layers,
-                left,
-                top,
-                px(4.0),
-                height,
+                [left, top, px(4.0), height],
                 px(2.0),
                 if geometry.light {
                     rgba(40, 48, 58, 220)
                 } else {
                     rgba(240, 244, 250, 235)
                 },
-                None,
+                true,
             )?;
             let label =
                 gfx.text_brush_sized(&format!("{percent}%"), geometry.scale, 10.5, false, ink)?;
@@ -470,9 +464,8 @@ impl MenuBar {
                 fill,
                 value,
                 geometry,
-                height,
-                position_percent: None,
                 label_percent: percent,
+                scale_y: None,
             };
             controls.move_to(percent)?;
             self.volume_controls = Some(controls);
@@ -544,20 +537,17 @@ impl MenuBar {
             geometry.control_fill(),
             None,
         )?;
-        let (_, fill) = retained_rounded_box(
+        let fill = super::paint::retained_clipped_bar(
             c,
             layers,
-            px(26.0),
-            px(139.0),
-            width,
-            px(4.0),
+            [px(26.0), px(139.0), width, px(4.0)],
             px(2.0),
             if geometry.light {
                 rgba(40, 48, 58, 220)
             } else {
                 rgba(240, 244, 250, 235)
             },
-            None,
+            false,
         )?;
         let label = gfx.text_brush_sized("0:00", geometry.scale, 10.0, false, geometry.ink())?;
         let elapsed = add_visual(
@@ -587,7 +577,7 @@ impl MenuBar {
             total,
             geometry,
             width,
-            filled_w: None,
+            fraction: None,
             elapsed_seconds: None,
             total_seconds: None,
         };

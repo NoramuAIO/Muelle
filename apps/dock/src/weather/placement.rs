@@ -13,7 +13,7 @@ pub struct Placement {
 }
 
 fn length(icon: f32, edge: DockEdge) -> f32 {
-    icon * if edge.is_vertical() { 2.2 } else { 4.6 }
+    icon * if edge.is_vertical() { 1.70 } else { 4.6 }
 }
 
 /// Extra slot length consumed along the dock axis when hovering expands the

@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "Sistem tepsisi simgeleri",
   "menuBarRightItemHiddenIcons": "Gizli simgeler oku",
   "menuBarRightItemTaskView": "Görev Görünümü",
-  "menuBarRightItemWidgets": "Widget'lar"
+  "menuBarRightItemWidgets": "Widget'lar",
+  "dockSyncTaskbarPins": "Windows görev çubuğu sabitlemeleriyle eşitle",
+  "dockSyncTaskbarPinsHint": "Windows görev çubuğuna eklenen/kaldırılan sabitlemeleri otomatik yansıtır. Dock pinlerinizin kendiliğinden değişmemesi için kapalı bırakın.",
+  "notificationsCustomToasts": "Muelle bildirim pencereleri",
+  "notificationsCustomToastsHint": "Yeni bildirim geldiğinde Muelle'nin buzlu bildirim kartlarını gösterir (yalnızca klasik Windows bildirimleri için kapatın).",
+  "startMenuDirectUninstall": "Olabiliyorsa Ayarlar'ı açmadan kaldırmayı dene",
+  "startMenuDirectUninstallHint": "Mümkünse doğrudan uygulamanın kendi kaldırıcısını başlatır; desteklenmiyorsa Windows Yüklü Uygulamalar sayfasını o uygulama üzerinde açar.",
+  "startMenuBuiltInCategories": "Varsayılan yerleşik kategoriler",
+  "startCatProductivity": "Verimlilik",
+  "startCatDeveloper": "Geliştirici",
+  "startCatCreativity": "Yaratıcılık",
+  "startCatUtilities": "Araçlar",
+  "startCatOther": "Diğer",
+  "startMenuCategoryHide": "Gizle",
+  "startMenuCategoryRestore": "Geri yükle"
 }

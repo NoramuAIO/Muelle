@@ -27,7 +27,7 @@ use windows::{
 };
 
 pub(super) const PATH: PCWSTR = w!("Control Panel\\NotifyIconSettings");
-fn path_key(path: &Path) -> PathBuf {
+pub(super) fn path_key(path: &Path) -> PathBuf {
     let path = path.to_string_lossy().replace('/', "\\");
     let normalized = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -47,6 +47,7 @@ pub(super) struct Record {
     pub guid: Option<GUID>,
     pub uid: Option<u32>,
     pub executable: Option<PathBuf>,
+    pub is_promoted: Option<u32>,
 }
 
 struct Key(HKEY);
@@ -161,6 +162,7 @@ pub(super) fn records() -> Vec<Record> {
                     .filter(|g| *g != GUID::zeroed()),
                 uid: number(key.0, w!("UID")),
                 executable: text(key.0, w!("ExecutablePath")).and_then(executable),
+                is_promoted: number(key.0, w!("IsPromoted")),
             });
             if records.len() == 512 {
                 break;

@@ -7,6 +7,7 @@ use std::mem::size_of;
 
 use windows::Win32::{
     Foundation::{HWND, RECT},
+    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect},
     UI::Shell::{
         ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
         APPBARDATA, SHAppBarMessage,
@@ -57,6 +58,30 @@ fn keep_thickness(edge: Edge, mut rect: RECT, thickness: i32) -> RECT {
     rect
 }
 
+/// Verifies that the actual system work area still excludes `wanted` along `edge`.
+/// Explorer resets `rcWork` on shell restarts or taskbar auto-hide transitions.
+fn work_area_clear(edge: Edge, screen: RECT, wanted: RECT) -> bool {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Read-only monitor work-area query for `screen`.
+    let ok = unsafe {
+        let monitor = MonitorFromRect(&screen, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+    };
+    if !ok {
+        return true;
+    }
+    let work = info.rcWork;
+    match edge {
+        Edge::Bottom => work.bottom <= wanted.top + 1,
+        Edge::Top => work.top >= wanted.bottom - 1,
+        Edge::Left => work.left >= wanted.right - 1,
+        Edge::Right => work.right <= wanted.left + 1,
+    }
+}
+
 /// The system granted the strip: right edge, right depth. Along the edge it
 /// may be shorter (a side bar ends at the menu bar on top), which is fine;
 /// demanding the full length would retry, and notify, forever.
@@ -103,7 +128,9 @@ impl AppBar {
     /// create a loop.
     pub fn reserve(&mut self, edge: Edge, screen: RECT, thickness: i32) {
         let wanted = strip(edge, screen, thickness);
-        if self.reserved == Some(wanted) {
+        if self.reserved == Some(wanted)
+            && (thickness <= 0 || work_area_clear(edge, screen, wanted))
+        {
             return;
         }
 

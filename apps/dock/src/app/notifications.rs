@@ -145,6 +145,9 @@ impl App {
                             center.rebuild(&self.gfx, &self.notif_state, &self.focus_timer)?;
                         }
                     }
+                    CenterAction::DismissEmpty => {
+                        self.notif_center = None;
+                    }
                     CenterAction::PrevMonth => {
                         if let Some(center) = &mut self.notif_center {
                             center.shift_month(
@@ -234,5 +237,125 @@ impl App {
                 let _ = state.save(&NotificationState::default_path());
             })
             .ok();
+    }
+
+    pub(super) fn sync_toast_watcher(&mut self) {
+        if self.config.notifications_custom_toasts {
+            if self.toast_watch.is_none() {
+                self.toast_watch =
+                    crate::toast_notifications::ToastWatch::start(self.input.0 as isize);
+            }
+        } else {
+            self.toast_watch = None;
+            self.toast_overlay = None;
+            crate::toast_notifications::arm_timer(self.input, false);
+        }
+    }
+
+    pub(super) fn toast_arrived(&mut self, ptr: isize) -> Result<()> {
+        let arrived = crate::toast_notifications::take_arrived(ptr);
+        if !self.config.notifications_custom_toasts || self.notif_state.dnd || self.fullscreen {
+            return Ok(());
+        }
+        let filtered: Vec<_> = arrived
+            .into_iter()
+            .filter(|i| {
+                i.arrival_unix > self.notif_state.cleared_before
+                    && !self.notif_state.dismissed_ids.contains(&i.id)
+            })
+            .collect();
+        if filtered.is_empty() {
+            return Ok(());
+        }
+        let top_inset = self
+            .menubar
+            .as_ref()
+            .map_or(0, |b| b.bounds().bottom - b.bounds().top);
+        let look = crate::appearance::notification_center();
+        let next = crate::toast_notifications::ToastOverlay::push(
+            self.toast_overlay.take(),
+            &self.gfx,
+            filtered,
+            look,
+            top_inset,
+        )?;
+        self.toast_overlay = next;
+        crate::toast_notifications::arm_timer(self.input, self.toast_overlay.is_some());
+        Ok(())
+    }
+
+    pub(super) fn toast_tick(&mut self) -> Result<()> {
+        let mut pt = POINT::default();
+        // SAFETY: Read-only cursor query for toast hover pause.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        }
+        if let Some(overlay) = &mut self.toast_overlay
+            && !overlay.prune_expired(&self.gfx, pt)?
+        {
+            self.toast_overlay = None;
+            crate::toast_notifications::arm_timer(self.input, false);
+        }
+        Ok(())
+    }
+
+    pub(super) fn toast_event(&mut self, hwnd: HWND, raw: isize) -> Result<Option<Outside>> {
+        if !self
+            .toast_overlay
+            .as_ref()
+            .is_some_and(|o| o.hwnd() == hwnd)
+        {
+            return Ok(None);
+        }
+        match crate::toast_notifications::decode(raw) {
+            crate::start_menu::DecodedEvent::Close | crate::start_menu::DecodedEvent::CloseAll => {
+                self.toast_overlay = None;
+                crate::toast_notifications::arm_timer(self.input, false);
+            }
+            crate::start_menu::DecodedEvent::Press(point) => {
+                if let Some(overlay) = &mut self.toast_overlay {
+                    overlay.handle_press(point);
+                }
+            }
+            crate::start_menu::DecodedEvent::Release(point) => {
+                let action = self
+                    .toast_overlay
+                    .as_mut()
+                    .and_then(|o| o.handle_release(point));
+                match action {
+                    Some(crate::toast_notifications::ToastAction::DismissToast(id)) => {
+                        self.notif_state.dismiss(id);
+                        self.persist_notif_state();
+                        if let Some(overlay) = &mut self.toast_overlay
+                            && !overlay.dismiss(&self.gfx, id)?
+                        {
+                            self.toast_overlay = None;
+                            crate::toast_notifications::arm_timer(self.input, false);
+                        }
+                    }
+                    Some(crate::toast_notifications::ToastAction::DismissAll) => {
+                        self.toast_overlay = None;
+                        crate::toast_notifications::arm_timer(self.input, false);
+                    }
+                    Some(crate::toast_notifications::ToastAction::OpenCenter) => {
+                        self.toast_overlay = None;
+                        crate::toast_notifications::arm_timer(self.input, false);
+                        if self.config.menu_bar_notification_center
+                            && let Some(bar) = &self.menubar
+                            && let Some(mon) = muelle_shell::system::primary_monitor()
+                        {
+                            return Ok(Some(Outside::ToggleNotificationCenter {
+                                screen: mon.screen,
+                                bar: bar.bounds(),
+                            }));
+                        }
+                        return Ok(Some(Outside::Open("ms-settings:notifications".into())));
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
     }
 }

@@ -527,7 +527,10 @@ unsafe extern "system" fn acc_window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
                 return LRESULT(0);
             }
         }
-        WM_MOUSEMOVE => return LRESULT(0),
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
+            return LRESULT(0);
+        }
         WM_SETCURSOR => {
             if let Ok(arrow) = unsafe { LoadCursorW(None, IDC_ARROW) } {
                 unsafe { SetCursor(Some(arrow)) };

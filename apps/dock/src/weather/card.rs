@@ -118,8 +118,21 @@ impl Key {
 
     fn hover_bounds(key: Key, scale: f32) -> RECT {
         let eff = Self::effective_scale(key.placement.edge, scale);
-        let mut r =
-            Self::scaled_bounds_for_edge(key.placement.bounds, eff, key.placement.edge, false);
+        let bounds = key.placement.bounds;
+        let mut r = if key.placement.edge == muelle_core::frame::DockEdge::Bottom {
+            let nw = (((bounds.right - bounds.left) as f32) * eff).round() as i32;
+            let nh = (((bounds.bottom - bounds.top) as f32) * eff).round() as i32;
+            let dh = nh - (bounds.bottom - bounds.top);
+            // Expand right and mostly upward on Bottom dock so hover never overlaps Trash or bottom glass rim.
+            RECT {
+                left: bounds.left,
+                top: bounds.top - ((dh as f32 * 0.78).round() as i32),
+                right: bounds.left + nw,
+                bottom: bounds.top - ((dh as f32 * 0.78).round() as i32) + nh,
+            }
+        } else {
+            Self::scaled_bounds_for_edge(bounds, eff, key.placement.edge, false)
+        };
         let sw = r.right - r.left;
         let sh = r.bottom - r.top;
         if r.right > key.screen.right {
@@ -494,22 +507,23 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     sky.SetBrush(&tint)?;
     root.Children()?.InsertAtTop(&sky)?;
     if key.placement.compact {
-        // Side docks keep generous padding around upright degrees and art so
-        // sun rays and clouds stay cleanly framed inside the rounded blue pill.
+        // Side docks frame upright degrees cleanly above a soft hairline and padded glyph.
         let u = width / 48.0;
         let degrees = gfx.text_brush_fitted(
             &model.degrees,
             u,
-            19.0,
-            false,
+            16.5,
+            true,
             Ink::Light,
             (width - 10.0 * u).max(1.0),
         )?;
         let x = ((width - degrees.width) / 2.0).max(0.0);
-        label(gfx, &root, degrees, x, 10.0 * u, 1.0)?;
+        let top_band = height * 0.42;
+        let deg_top = ((top_band - degrees.height) * 0.5).max(4.0 * u);
+        label(gfx, &root, degrees, x, deg_top, 1.0)?;
         let div = gfx.compositor.CreateSpriteVisual()?;
         div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
-            A: 42,
+            A: 48,
             R: 255,
             G: 255,
             B: 255,
@@ -518,16 +532,17 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             (width - 18.0 * u).max(8.0),
             (1.0 * u).max(1.0),
         ))?;
-        div.SetOffset(Vector3::new(9.0 * u, (height * 0.45).round(), 0.0))?;
+        div.SetOffset(Vector3::new(9.0 * u, top_band.round(), 0.0))?;
         root.Children()?.InsertAtTop(&div)?;
-        let side = (width * 0.72).min(height * 0.42);
+        let bottom_band = height - top_band;
+        let side = (width * 0.60).min(bottom_band * 0.74);
         let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
         add(
             gfx,
             &root,
             &icon,
-            (width - side) / 2.0,
-            (height - side - 8.0 * u).max(height * 0.48),
+            (width - side) * 0.5,
+            top_band + ((bottom_band - side) * 0.5).max(2.0 * u),
             side,
             side,
         )?;

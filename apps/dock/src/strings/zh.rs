@@ -137,4 +137,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "搜索窗口",
     task_view_empty: "没有匹配的窗口",
     task_view_move_to: "移动到",
+    hidden_icons_title: "隐藏的图标",
+    hidden_icons_empty: "没有隐藏的托盘图标",
+    hidden_icons_native: "系统托盘",
 };

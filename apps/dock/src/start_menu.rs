@@ -18,13 +18,15 @@ use muelle_shell::{
     apps::{self, AppCategory, AppEntry, PowerAction, current_user_name, filter_and_rank_apps},
     icons::IconImage,
     names::display_name,
-    system::accent_color,
+    system::{accent_color, animations_enabled},
 };
 use windows::{
+    Foundation::TimeSpan,
     UI::{
         Color,
         Composition::{
-            Compositor, ContainerVisual, Desktop::DesktopWindowTarget, VisualCollection,
+            Compositor, ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+            VisualCollection,
         },
     },
     Win32::{
@@ -41,16 +43,16 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-                HWND_TOPMOST, MA_ACTIVATE, PostMessageW, RegisterClassW, SW_SHOW, SWP_NOACTIVATE,
-                SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE,
-                WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
+                HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_ACTIVATE, PostMessageW, RegisterClassW,
+                SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+                ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
-    core::{BOOL, Interface, w},
+    core::{BOOL, Interface, h, w},
 };
 use windows_numerics::{Vector2, Vector3};
 
@@ -97,6 +99,7 @@ pub struct StartMenuConfig {
     pub category_show_all: bool,
     pub category_limit: usize,
     pub custom_categories: Vec<CustomStartCategory>,
+    pub hidden_categories: Vec<String>,
     pub panel_width_scale: f32,
     pub panel_max_height_ratio: f32,
     pub corner_radius_px: f32,
@@ -119,6 +122,7 @@ impl Default for StartMenuConfig {
             category_show_all: false,
             category_limit: 6,
             custom_categories: Vec::new(),
+            hidden_categories: Vec::new(),
             panel_width_scale: 1.0,
             panel_max_height_ratio: 0.78,
             corner_radius_px: 22.0,
@@ -143,6 +147,7 @@ impl From<&Config> for StartMenuConfig {
             category_show_all: config.start_menu_category_show_all,
             category_limit: config.start_menu_category_limit.max(3) as usize,
             custom_categories: config.start_menu_custom_categories.clone(),
+            hidden_categories: config.start_menu_hidden_categories.clone(),
             prioritize_frequent: config.start_menu_prioritize_frequent,
             ..Self::default()
         }
@@ -162,6 +167,9 @@ impl StartMenuConfig {
         cfg.category_limit = detailed.category_item_limit.max(3) as usize;
         if !detailed.custom_categories.is_empty() || cfg.custom_categories.is_empty() {
             cfg.custom_categories = detailed.custom_categories.clone();
+        }
+        if !detailed.hidden_categories.is_empty() || cfg.hidden_categories.is_empty() {
+            cfg.hidden_categories = detailed.hidden_categories.clone();
         }
         cfg.panel_width_scale = detailed.panel_width_scale;
         cfg.panel_max_height_ratio = detailed.panel_max_height_ratio;
@@ -671,6 +679,9 @@ pub struct StartMenu {
     scroll_visual: Option<ContainerVisual>,
     pinned_scroll_offset: f32,
     pinned_scroll_visual: Option<ContainerVisual>,
+    pinned_hover_bg: Option<(SpriteVisual, RECT)>,
+    scroll_hover_bg: Option<(SpriteVisual, RECT)>,
+    hovered_tile: Option<(bool, RECT)>,
     power_menu_open: bool,
     selected_index: Option<usize>,
     pressed: Option<StartAction>,
@@ -761,6 +772,9 @@ impl StartMenu {
             scroll_visual: None,
             pinned_scroll_offset: 0.0,
             pinned_scroll_visual: None,
+            pinned_hover_bg: None,
+            scroll_hover_bg: None,
+            hovered_tile: None,
             power_menu_open: false,
             selected_index: None,
             pressed: None,
@@ -792,6 +806,57 @@ impl StartMenu {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
+        }
+        crate::cursor::refresh(self.hwnd);
+        self.animate_open();
+    }
+
+    fn animate_open(&self) {
+        if !animations_enabled() {
+            return;
+        }
+        let Ok(root) = self.target.Root() else {
+            return;
+        };
+        let Ok(c) = root.Compositor() else {
+            return;
+        };
+        let (dx, dy) = match self.edge {
+            DockEdge::Bottom => (0.0, 14.0 * self.scale),
+            DockEdge::Left => (-14.0 * self.scale, 0.0),
+            DockEdge::Right => (14.0 * self.scale, 0.0),
+        };
+        let _ = root.SetOffset(Vector3 {
+            X: dx,
+            Y: dy,
+            Z: 0.0,
+        });
+        let _ = root.SetOpacity(0.0);
+        if let (Ok(ease), Ok(ax), Ok(ay), Ok(ao)) = (
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0)),
+            c.CreateScalarKeyFrameAnimation(),
+            c.CreateScalarKeyFrameAnimation(),
+            c.CreateScalarKeyFrameAnimation(),
+        ) {
+            let dur = TimeSpan {
+                Duration: 165 * 10_000,
+            };
+            let _ = ao.SetDuration(dur);
+            let _ = ao.InsertKeyFrame(0.0, 0.0);
+            let _ = ao.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+            let _ = root.StartAnimation(h!("Opacity"), &ao);
+            if dx.abs() > 0.1 {
+                let _ = ax.SetDuration(dur);
+                let _ = ax.InsertKeyFrame(0.0, dx);
+                let _ = ax.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease);
+                let _ = root.StartAnimation(h!("Offset.X"), &ax);
+            }
+            if dy.abs() > 0.1 {
+                let _ = ay.SetDuration(dur);
+                let _ = ay.InsertKeyFrame(0.0, dy);
+                let _ = ay.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease);
+                let _ = root.StartAnimation(h!("Offset.Y"), &ay);
+            }
         }
     }
 
@@ -973,11 +1038,13 @@ impl StartMenu {
             }
         }
         self.layout = next;
-        let (root, scroll_visual, pinned_scroll_visual) =
-            self.build_visuals(gfx, &filtered, searching)?;
-        self.scroll_visual = Some(scroll_visual);
-        self.pinned_scroll_visual = pinned_scroll_visual;
-        self.target.SetRoot(&root)?;
+        self.hovered_tile = None;
+        let built = self.build_visuals(gfx, &filtered, searching)?;
+        self.scroll_visual = Some(built.scroll);
+        self.pinned_scroll_visual = built.pinned_scroll;
+        self.scroll_hover_bg = built.scroll_hover_bg;
+        self.pinned_hover_bg = built.pinned_hover_bg;
+        self.target.SetRoot(&built.root)?;
         self.register_cursors();
         if self.category_widget.is_some() {
             let refs: Vec<&AppEntry> = self.catalog.iter().collect();
@@ -1179,6 +1246,171 @@ impl StartMenu {
         self.rebuild(gfx)
     }
 
+    pub fn has_power_menu_open(&self) -> bool {
+        self.power_menu_open
+    }
+
+    pub fn close_power_menu(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.power_menu_open {
+            self.power_menu_open = false;
+            self.rebuild(gfx)?;
+        }
+        Ok(())
+    }
+
+    pub fn handle_hover(&mut self, point: POINT) -> Result<()> {
+        if self.layout.power_menu.is_some_and(|pm| contains(pm, point)) {
+            return self.update_tile_hover(None);
+        }
+        if let Some(pvp) = self.layout.pinned_viewport
+            && contains(pvp, point)
+        {
+            let local = POINT {
+                x: point.x - pvp.left,
+                y: point.y - pvp.top + self.pinned_scroll_offset.round() as i32,
+            };
+            let hit = self
+                .layout
+                .pinned_tiles
+                .iter()
+                .find(|(_, r)| contains(*r, local))
+                .map(|(_, r)| (true, *r));
+            return self.update_tile_hover(hit);
+        }
+        let vp = self.layout.viewport;
+        if contains(vp, point) {
+            let local = POINT {
+                x: point.x - vp.left,
+                y: point.y - vp.top + self.scroll_offset.round() as i32,
+            };
+            let grid_hit = self
+                .layout
+                .grid_tiles
+                .iter()
+                .find(|(_, r)| contains(*r, local))
+                .map(|(_, r)| (false, *r));
+            let cat_hit = grid_hit.or_else(|| {
+                self.layout
+                    .categories
+                    .iter()
+                    .flat_map(|c| c.tiles.iter())
+                    .find(|(_, r)| contains(*r, local))
+                    .map(|(_, r)| (false, *r))
+            });
+            return self.update_tile_hover(cat_hit);
+        }
+        self.update_tile_hover(None)
+    }
+
+    fn update_tile_hover(&mut self, next: Option<(bool, RECT)>) -> Result<()> {
+        if self.hovered_tile == next {
+            return Ok(());
+        }
+        let prev = self.hovered_tile;
+        self.hovered_tile = next;
+        let animate = animations_enabled();
+        let glide = |pair: &Option<(SpriteVisual, RECT)>,
+                     target: Option<RECT>,
+                     was_active: bool| {
+            let Some((vis, base_rect)) = pair else {
+                return;
+            };
+            let Ok(c) = vis.Compositor() else {
+                return;
+            };
+            match target {
+                Some(rect) => {
+                    let bw = ((base_rect.right - base_rect.left) as f32).max(1.0);
+                    let bh = ((base_rect.bottom - base_rect.top) as f32).max(1.0);
+                    let sx = ((rect.right - rect.left) as f32 / bw).max(0.1);
+                    let sy = ((rect.bottom - rect.top) as f32 / bh).max(0.1);
+                    if animate
+                        && let (Ok(ease), Ok(ax), Ok(ay), Ok(ao)) = (
+                            c.CreateCubicBezierEasingFunction(
+                                Vector2::new(0.16, 1.0),
+                                Vector2::new(0.3, 1.0),
+                            ),
+                            c.CreateScalarKeyFrameAnimation(),
+                            c.CreateScalarKeyFrameAnimation(),
+                            c.CreateScalarKeyFrameAnimation(),
+                        )
+                    {
+                        let dur = TimeSpan {
+                            Duration: 115 * 10_000,
+                        };
+                        let _ = vis.SetScale(Vector3 {
+                            X: sx,
+                            Y: sy,
+                            Z: 1.0,
+                        });
+                        if was_active {
+                            let _ = ax.SetDuration(dur);
+                            let _ = ax.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"));
+                            let _ =
+                                ax.InsertKeyFrameWithEasingFunction(1.0, rect.left as f32, &ease);
+                            let _ = ay.SetDuration(dur);
+                            let _ = ay.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"));
+                            let _ =
+                                ay.InsertKeyFrameWithEasingFunction(1.0, rect.top as f32, &ease);
+                            let _ = vis.StartAnimation(h!("Offset.X"), &ax);
+                            let _ = vis.StartAnimation(h!("Offset.Y"), &ay);
+                        } else {
+                            let _ = vis.SetOffset(Vector3 {
+                                X: rect.left as f32,
+                                Y: rect.top as f32,
+                                Z: 0.0,
+                            });
+                        }
+                        let _ = ao.SetDuration(dur);
+                        let _ = ao.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"));
+                        let _ = ao.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease);
+                        let _ = vis.StartAnimation(h!("Opacity"), &ao);
+                    } else {
+                        let _ = vis.SetScale(Vector3 {
+                            X: sx,
+                            Y: sy,
+                            Z: 1.0,
+                        });
+                        let _ = vis.SetOffset(Vector3 {
+                            X: rect.left as f32,
+                            Y: rect.top as f32,
+                            Z: 0.0,
+                        });
+                        let _ = vis.SetOpacity(1.0);
+                    }
+                }
+                None => {
+                    if animate
+                        && let (Ok(ease), Ok(ao)) = (
+                            c.CreateCubicBezierEasingFunction(
+                                Vector2::new(0.16, 1.0),
+                                Vector2::new(0.3, 1.0),
+                            ),
+                            c.CreateScalarKeyFrameAnimation(),
+                        )
+                    {
+                        let dur = TimeSpan {
+                            Duration: 140 * 10_000,
+                        };
+                        let _ = ao.SetDuration(dur);
+                        let _ = ao.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"));
+                        let _ = ao.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease);
+                        let _ = vis.StartAnimation(h!("Opacity"), &ao);
+                    } else {
+                        let _ = vis.SetOpacity(0.0);
+                    }
+                }
+            }
+        };
+        let pinned_target = next.and_then(|(is_pinned, r)| is_pinned.then_some(r));
+        let scroll_target = next.and_then(|(is_pinned, r)| (!is_pinned).then_some(r));
+        let was_pinned = prev.is_some_and(|(is_pinned, _)| is_pinned);
+        let was_scroll = prev.is_some_and(|(is_pinned, _)| !is_pinned);
+        glide(&self.pinned_hover_bg, pinned_target, was_pinned);
+        glide(&self.scroll_hover_bg, scroll_target, was_scroll);
+        Ok(())
+    }
+
     pub fn move_selection(&mut self, gfx: &Gfx, dx: i32, dy: i32) -> Result<()> {
         let count = if !self.layout.grid_tiles.is_empty() {
             self.layout.grid_tiles.len()
@@ -1229,7 +1461,7 @@ impl StartMenu {
         gfx: &Gfx,
         filtered: &[&AppEntry],
         searching: bool,
-    ) -> Result<(ContainerVisual, ContainerVisual, Option<ContainerVisual>)> {
+    ) -> Result<BuiltStartVisuals> {
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
@@ -1356,6 +1588,7 @@ impl StartMenu {
         }
 
         let mut pinned_scroll_visual = None;
+        let mut pinned_hover_bg = None;
         if let Some(pvp) = self.layout.pinned_viewport
             && !self.layout.pinned_tiles.is_empty()
         {
@@ -1388,6 +1621,12 @@ impl StartMenu {
                 Z: 0.0,
             })?;
             let p_layers = p_scroll.Children()?;
+            if let Some((_, first_rect)) = self.layout.pinned_tiles.first() {
+                pinned_hover_bg = Some((
+                    create_hover_pill(c, &p_layers, *first_rect, px(12.0), theme.light)?,
+                    *first_rect,
+                ));
+            }
             for (app, rect) in &self.layout.pinned_tiles {
                 self.draw_app_tile(
                     gfx,
@@ -1484,6 +1723,20 @@ impl StartMenu {
             Z: 0.0,
         })?;
         let scroll_layers = scroll_container.Children()?;
+        let scroll_tile_sample = self.layout.grid_tiles.first().map(|(_, r)| *r).or_else(|| {
+            self.layout
+                .categories
+                .iter()
+                .find_map(|b| b.tiles.first().map(|(_, r)| *r))
+        });
+        let scroll_hover_bg = if let Some(sample_rect) = scroll_tile_sample {
+            Some((
+                create_hover_pill(c, &scroll_layers, sample_rect, px(12.0), theme.light)?,
+                sample_rect,
+            ))
+        } else {
+            None
+        };
 
         if filtered.is_empty() {
             let empty = gfx.text_brush_fitted(
@@ -1729,7 +1982,13 @@ impl StartMenu {
             }
         }
 
-        Ok((root, scroll_container, pinned_scroll_visual))
+        Ok(BuiltStartVisuals {
+            root,
+            scroll: scroll_container,
+            pinned_scroll: pinned_scroll_visual,
+            scroll_hover_bg,
+            pinned_hover_bg,
+        })
     }
 
     #[expect(
@@ -1780,6 +2039,14 @@ impl Drop for StartMenu {
     }
 }
 
+struct BuiltStartVisuals {
+    root: ContainerVisual,
+    scroll: ContainerVisual,
+    pinned_scroll: Option<ContainerVisual>,
+    scroll_hover_bg: Option<(SpriteVisual, RECT)>,
+    pinned_hover_bg: Option<(SpriteVisual, RECT)>,
+}
+
 fn resolve_category_groups(
     filtered: &[&AppEntry],
     cfg: &StartMenuConfig,
@@ -1816,6 +2083,21 @@ fn resolve_category_groups(
         AppCategory::Other,
     ];
     for cat in order {
+        let cat_id = match cat {
+            AppCategory::Productivity => "productivity",
+            AppCategory::Developer => "developer",
+            AppCategory::Creativity => "creativity",
+            AppCategory::Utilities => "utilities",
+            AppCategory::Other => "other",
+        };
+        if !searching
+            && cfg
+                .hidden_categories
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(cat_id))
+        {
+            continue;
+        }
         let items: Vec<AppEntry> = filtered
             .iter()
             .copied()
@@ -2018,6 +2300,7 @@ fn create_window(bounds: RECT) -> Result<HWND> {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -2143,7 +2426,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             return LRESULT(0);
         }
-        WM_MOUSEMOVE => return LRESULT(0),
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
+            post(hwnd, 0x5_0000_0000_isize + (l.0 as u32 as isize));
+            return LRESULT(0);
+        }
         WM_SETCURSOR => {
             if let Some(res) = handle_set_cursor(hwnd, l) {
                 return res;
@@ -2162,6 +2449,7 @@ pub(crate) enum DecodedEvent {
     Press(POINT),
     Release(POINT),
     RightClick(POINT),
+    Hover(POINT),
     Scroll(i16),
     Key(u16),
     Char(char),
@@ -2174,6 +2462,8 @@ pub(crate) fn decode_event(raw: isize) -> DecodedEvent {
         DecodedEvent::CloseAll
     } else if raw <= ACTION_PRESS_FLAG {
         DecodedEvent::Press(unpack(-(raw - ACTION_PRESS_FLAG)))
+    } else if raw >= 0x5_0000_0000 {
+        DecodedEvent::Hover(unpack(raw - 0x5_0000_0000))
     } else if raw >= 0x4_0000_0000 {
         DecodedEvent::RightClick(unpack(raw - 0x4_0000_0000))
     } else if raw >= 0x3_0000_0000 {
@@ -2299,6 +2589,50 @@ pub(crate) fn add_sprite(
     visual.SetOpacity(opacity)?;
     layers.InsertAtTop(&visual)?;
     Ok(())
+}
+
+fn create_hover_pill(
+    c: &Compositor,
+    layers: &VisualCollection,
+    rect: RECT,
+    radius: f32,
+    light: bool,
+) -> Result<SpriteVisual> {
+    let w = (rect.right - rect.left).max(1) as f32;
+    let h = (rect.bottom - rect.top).max(1) as f32;
+    let visual = c.CreateSpriteVisual()?;
+    visual.SetSize(Vector2 { X: w, Y: h })?;
+    visual.SetOffset(Vector3 {
+        X: rect.left as f32,
+        Y: rect.top as f32,
+        Z: 0.0,
+    })?;
+    let clip = c.CreateRoundedRectangleGeometry()?;
+    clip.SetSize(Vector2 { X: w, Y: h })?;
+    clip.SetCornerRadius(Vector2 {
+        X: radius,
+        Y: radius,
+    })?;
+    visual.SetClip(&c.CreateGeometricClipWithGeometry(&clip)?)?;
+    let color = if light {
+        Color {
+            A: 26,
+            R: 18,
+            G: 22,
+            B: 28,
+        }
+    } else {
+        Color {
+            A: 36,
+            R: 255,
+            G: 255,
+            B: 255,
+        }
+    };
+    visual.SetBrush(&c.CreateColorBrushWithColor(color)?)?;
+    visual.SetOpacity(0.0)?;
+    layers.InsertAtBottom(&visual)?;
+    Ok(visual)
 }
 
 pub(crate) fn add_rounded_box(

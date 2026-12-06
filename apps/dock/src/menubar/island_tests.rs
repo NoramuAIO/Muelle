@@ -1229,17 +1229,19 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
             .label_percent,
         80
     );
-    assert_eq!(
-        bar.volume_controls
+    assert!(
+        (bar.volume_controls
             .as_ref()
             .context("immediate fill")?
-            .position_percent,
-        Some(80)
+            .scale_y
+            .context("immediate fill scale")?
+            - 0.8)
+            .abs()
+            < 0.001
     );
     let controls = bar.volume_controls.as_ref().context("vertical fill")?;
-    assert!((controls.fill.Size()?.Y - controls.height * 0.8).abs() < 0.01);
     assert!(
-        (controls.fill.Offset()?.Y + controls.fill.Size()?.Y - controls.height).abs() < 0.01,
+        (controls.fill.CenterPoint()?.Y - controls.fill.Size()?.Y).abs() < 0.01,
         "fill stays attached to the bottom"
     );
     let label = controls.value.Size()?;
@@ -1256,12 +1258,15 @@ fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> R
             percent: 50,
         }),
     )?;
-    assert_eq!(
-        bar.volume_controls
+    assert!(
+        (bar.volume_controls
             .as_ref()
             .context("optimistic fill")?
-            .position_percent,
-        Some(80)
+            .scale_y
+            .context("optimistic fill scale")?
+            - 0.8)
+            .abs()
+            < 0.001
     );
     assert_eq!(bar.surface.Children()?.First()?.Current()?, root);
     assert!(bar.release_volume(Some(300.0))?);

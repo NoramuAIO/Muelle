@@ -31,12 +31,12 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics,
-                HWND_TOPMOST, IDC_HAND, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+                HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW,
                 RegisterClassW, SM_CXDRAG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
                 WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                WS_POPUP, WindowFromPoint,
+                WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint,
             },
         },
     },
@@ -366,6 +366,13 @@ pub struct GroupView {
 
 impl GroupView {
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        crate::cursor::set_zones(
+            self.hwnd,
+            self.targets
+                .iter()
+                .map(|&rect| (rect, crate::cursor::HoverCursor::Hand))
+                .collect(),
+        );
         if let Some(target) = &self.target {
             gfx.refresh_backdrops(&target.Root()?.cast()?)?;
         }
@@ -394,7 +401,7 @@ impl GroupView {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(group_view_proc),
                 hInstance: instance.into(),
-                hCursor: LoadCursorW(None, IDC_HAND)?,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -629,6 +636,13 @@ impl GroupView {
             });
             self.targets.push(target);
         }
+        crate::cursor::set_zones(
+            self.hwnd,
+            self.targets
+                .iter()
+                .map(|&rect| (rect, crate::cursor::HoverCursor::Hand))
+                .collect(),
+        );
         if let Some(target) = &self.target {
             target.SetRoot(&root)?;
         }
@@ -858,6 +872,7 @@ impl GroupView {
 
 impl Drop for GroupView {
     fn drop(&mut self) {
+        crate::cursor::clear(self.hwnd);
         // Release the composition target before the HWND.
         self.target = None;
         // SAFETY: Revoking drop target before destroying the window.
@@ -874,7 +889,16 @@ unsafe extern "system" fn group_view_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER if w.0 == TIMER => app::group_view_tick(),
         WM_LBUTTONDOWN => app::group_view_press(),
-        WM_MOUSEMOVE => app::group_view_moved(),
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
+            app::group_view_moved();
+        }
+        WM_SETCURSOR => {
+            if let Some(res) = crate::cursor::handle_set_cursor(hwnd, l) {
+                return res;
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+        }
         WM_LBUTTONUP => app::group_view_release(),
         WM_RBUTTONUP => app::group_view_menu(),
         // Posted: it also comes while the dock is busy closing this window.

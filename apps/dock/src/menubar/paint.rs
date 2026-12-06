@@ -123,6 +123,55 @@ pub(super) fn retained_rounded_box(
     Ok((visual, geometry))
 }
 
+/// Pill-clipped track container + full-size GPU transformable fill `SpriteVisual`.
+/// Animating `Scale.X` / `Scale.Y` on the inner sprite glides smoothly at native
+/// compositor refresh rates without synchronous corner-radius geometry resets.
+pub(super) fn retained_clipped_bar(
+    compositor: &Compositor,
+    layers: &VisualCollection,
+    rect: [f32; 4],
+    radius: f32,
+    fill: Color,
+    anchor_bottom: bool,
+) -> Result<windows::UI::Composition::SpriteVisual> {
+    let [x, y, width, height] = rect;
+    let container = compositor.CreateContainerVisual()?;
+    container.SetSize(Vector2 {
+        X: width,
+        Y: height,
+    })?;
+    container.SetOffset(Vector3 {
+        X: x.round(),
+        Y: y.round(),
+        Z: 0.0,
+    })?;
+    let clip_geo = compositor.CreateRoundedRectangleGeometry()?;
+    clip_geo.SetSize(Vector2 {
+        X: width,
+        Y: height,
+    })?;
+    clip_geo.SetCornerRadius(Vector2 {
+        X: radius.min(width / 2.0),
+        Y: radius.min(height / 2.0),
+    })?;
+    container.SetClip(&compositor.CreateGeometricClipWithGeometry(&clip_geo)?)?;
+
+    let sprite = compositor.CreateSpriteVisual()?;
+    sprite.SetSize(Vector2 {
+        X: width,
+        Y: height,
+    })?;
+    sprite.SetBrush(&compositor.CreateColorBrushWithColor(fill)?)?;
+    sprite.SetCenterPoint(Vector3 {
+        X: 0.0,
+        Y: if anchor_bottom { height } else { 0.0 },
+        Z: 0.0,
+    })?;
+    container.Children()?.InsertAtTop(&sprite)?;
+    layers.InsertAtTop(&container)?;
+    Ok(sprite)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Typography and placement are chosen together for panel labels"

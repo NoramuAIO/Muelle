@@ -117,6 +117,11 @@ pub fn handle_set_cursor(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
     apply(kind)
 }
 
+/// Refreshes the active cursor for `hwnd` immediately (e.g. during `WM_MOUSEMOVE`).
+pub fn refresh(hwnd: HWND) {
+    let _ = apply(resolve_for_hwnd(hwnd));
+}
+
 /// Applies an explicit [`HoverCursor`] immediately and returns `Some(LRESULT(1))`.
 pub fn apply(kind: HoverCursor) -> Option<LRESULT> {
     let res = match kind {

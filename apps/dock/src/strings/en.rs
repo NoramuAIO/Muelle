@@ -137,4 +137,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "Search windows",
     task_view_empty: "No matching windows",
     task_view_move_to: "Move to",
+    hidden_icons_title: "Hidden Icons",
+    hidden_icons_empty: "No hidden tray icons",
+    hidden_icons_native: "System overflow",
 };

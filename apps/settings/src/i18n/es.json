@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "Iconos de la bandeja",
   "menuBarRightItemHiddenIcons": "Flecha de iconos ocultos",
   "menuBarRightItemTaskView": "Vista de tareas",
-  "menuBarRightItemWidgets": "Widgets"
+  "menuBarRightItemWidgets": "Widgets",
+  "dockSyncTaskbarPins": "Sincronizar con anclajes de la barra de tareas",
+  "dockSyncTaskbarPinsHint": "Refleja automáticamente los anclajes de Windows en el Dock. Déjalo desactivado para mantener tus pines independientes.",
+  "notificationsCustomToasts": "Banners de notificación de Muelle",
+  "notificationsCustomToastsHint": "Muestra avisos flotantes de vidrio de Muelle cuando llegan notificaciones (desactívalo para usar solo Windows clásico).",
+  "startMenuDirectUninstall": "Intentar desinstalar directamente sin abrir Configuración",
+  "startMenuDirectUninstallHint": "Si es posible, ejecuta el desinstalador de la app directamente; si no, abre Aplicaciones instaladas en esa app.",
+  "startMenuBuiltInCategories": "Categorías predeterminadas",
+  "startCatProductivity": "Productividad",
+  "startCatDeveloper": "Desarrollo",
+  "startCatCreativity": "Creatividad",
+  "startCatUtilities": "Utilidades",
+  "startCatOther": "Otros",
+  "startMenuCategoryHide": "Ocultar",
+  "startMenuCategoryRestore": "Restaurar"
 }

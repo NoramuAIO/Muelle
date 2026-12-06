@@ -10,7 +10,7 @@ export function WeatherSettings({ config, texts: t, onChange }: {
 }) {
   const [status, setStatus] = useState("");
   const mode = config.weatherLocationMode ?? "auto";
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(config.weatherCity?.label ?? "");
   const [results, setResults] = useState<WeatherCity[]>([]);
   const [searchStatus, setSearchStatus] = useState("");
   const [searching, setSearching] = useState(false);
@@ -107,6 +107,10 @@ export function WeatherSettings({ config, texts: t, onChange }: {
     }
   }, [config.weather, config.weatherLocation, config.weatherAutoCity, mode, locate, status]);
 
+  useEffect(() => {
+    setQuery(config.weatherCity?.label ?? "");
+  }, [config.weatherCity?.label]);
+
   const toggle = (enabled: boolean) => {
     generation.current += 1;
     desired.current = enabled && mode === "auto";
@@ -196,7 +200,7 @@ export function WeatherSettings({ config, texts: t, onChange }: {
         {results.map((city) => <li key={`${city.label}:${city.latitudeE2}:${city.longitudeE2}`}>
           <button type="button" aria-pressed={config.weatherCity?.label === city.label
             && config.weatherCity?.latitudeE2 === city.latitudeE2 && config.weatherCity?.longitudeE2 === city.longitudeE2}
-            onClick={() => { onChange({ weatherCity: city }); setResults([]); setQuery(""); }}>{city.label}</button>
+            onClick={() => { onChange({ weatherCity: city }); setResults([]); setQuery(city.label); }}>{city.label}</button>
         </li>)}
       </ul> : null}
     </SubRow>

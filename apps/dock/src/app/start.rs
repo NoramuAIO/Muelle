@@ -260,12 +260,22 @@ impl App {
                     }));
                 }
             }
+            DecodedEvent::Hover(point) => {
+                if let Some(menu) = &mut self.start_menu {
+                    menu.handle_hover(point)?;
+                }
+            }
             DecodedEvent::Release(point) => {
                 let action = self
                     .start_menu
                     .as_mut()
                     .and_then(|menu| menu.handle_release(point));
                 let Some(action) = action else {
+                    if let Some(menu) = &mut self.start_menu
+                        && menu.has_power_menu_open()
+                    {
+                        menu.close_power_menu(&self.gfx)?;
+                    }
                     return Ok(None);
                 };
                 match action {
@@ -499,6 +509,7 @@ impl App {
                     }
                 }
             }
+            DecodedEvent::Hover(_) => {}
         }
         Ok(None)
     }

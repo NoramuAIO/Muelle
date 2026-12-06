@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "Ícones da bandeja",
   "menuBarRightItemHiddenIcons": "Seta de ícones ocultos",
   "menuBarRightItemTaskView": "Visão de tarefas",
-  "menuBarRightItemWidgets": "Widgets"
+  "menuBarRightItemWidgets": "Widgets",
+  "dockSyncTaskbarPins": "Sincronizar com os ícones fixados no Windows",
+  "dockSyncTaskbarPinsHint": "Espelha automaticamente os itens fixados e desafixados da barra de tarefas do Windows. Mantenha desativado para manter o Dock independente.",
+  "notificationsCustomToasts": "Banners de notificação do Muelle",
+  "notificationsCustomToastsHint": "Exibe os cartões translúcidos do Muelle quando chegam alertas (desative para usar apenas notificações clássicas do Windows).",
+  "startMenuDirectUninstall": "Tentar desinstalar diretamente sem abrir Configurações",
+  "startMenuDirectUninstallHint": "Quando possível, executa o desinstalador próprio do app; caso contrário, abre Aplicativos Instalados focado no app.",
+  "startMenuBuiltInCategories": "Categorias padrão integradas",
+  "startCatProductivity": "Produtividade",
+  "startCatDeveloper": "Desenvolvedor",
+  "startCatCreativity": "Criatividade",
+  "startCatUtilities": "Utilitários",
+  "startCatOther": "Outros",
+  "startMenuCategoryHide": "Ocultar",
+  "startMenuCategoryRestore": "Restaurar"
 }

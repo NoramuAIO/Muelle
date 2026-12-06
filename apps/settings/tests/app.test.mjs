@@ -639,6 +639,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
         texts[language].islandHoverExpand,
         texts[language].accessoryWidgetOnClick,
         texts[language].accessoryWidgetThemeSame,
+        texts[language].notificationsCustomToasts,
         texts[language].menuBarNotificationCenter,
         texts[language].notificationCenterNotifications,
         texts[language].notificationCenterCalendar,
@@ -1896,4 +1897,49 @@ test("menu bar right-side status item toggles save cleanly in Menu bar settings"
     assert.equal(view.calls.at(-1).menuBarRightItems.taskView, false);
     assert.equal(view.calls.at(-1).menuBarRightItems.network, true);
   } finally { unmount(); }
+});
+
+test("weather city input shows saved city, and dock pin sync, custom toasts, direct uninstall, and built-in category toggles save cleanly", async () => {
+  const savedCity = { label: "Izmir, İzmir Province, Republic of Türkiye", latitudeE2: 3842, longitudeE2: 2714 };
+  const weatherView = fixture("weather", { weather: true, weatherLocationMode: "city", weatherCity: savedCity });
+  const unmountWeather = await weatherView.mount();
+  try {
+    const cityInput = [...elements(weatherView.body())].find(
+      (node) => node.type === "input" && node.props["aria-label"] === texts.en.weatherCity,
+    );
+    assert.equal(cityInput?.props?.value, savedCity.label);
+  } finally { unmountWeather(); }
+
+  const dockView = fixture("dock", {
+    startMenuCustom: true,
+    startMenuHiddenCategories: [],
+    startMenuDirectUninstall: false,
+    dockSyncTaskbarPins: false,
+  });
+  const unmountDock = await dockView.mount();
+  try {
+    dockView.change(texts.en.dockSyncTaskbarPins, true);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockSyncTaskbarPins: true });
+
+    dockView.change(texts.en.startMenuDirectUninstall, true);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { startMenuDirectUninstall: true });
+
+    dockView.button(texts.en.startMenuCategoryHide);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { startMenuHiddenCategories: ["productivity"] });
+  } finally { unmountDock(); }
+
+  const menuView = fixture("menubar", { menuBar: true, notificationsCustomToasts: true });
+  const unmountMenu = await menuView.mount();
+  try {
+    menuView.change(texts.en.notificationsCustomToasts, false);
+    menuView.fire(32);
+    await settle();
+    assert.deepEqual(menuView.calls.at(-1), { notificationsCustomToasts: false });
+  } finally { unmountMenu(); }
 });

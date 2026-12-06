@@ -144,10 +144,12 @@ impl Popup {
     }
 
     fn sync_cursor_zones(&self) {
-        let zones = self.layout.interactive_zones(
+        let zones = self.layout.interactive_zones_for(
             self.context.has_data,
             self.previous_hours,
             self.next_hours,
+            self.hours.len(),
+            self.days.len(),
         );
         set_zones(self.hwnd, zones);
     }
@@ -161,8 +163,8 @@ impl Popup {
                 return false;
             }
             let _ = SetFocus(Some(self.hwnd));
-            SetCapture(self.hwnd);
         }
+        crate::cursor::refresh(self.hwnd);
         if animations_enabled() {
             let _ = self.animate_open();
         }
@@ -434,6 +436,7 @@ fn create(bounds: RECT) -> Result<HWND> {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(procedure),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -488,14 +491,26 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             if point.x < 0 || point.y < 0 || point.x >= rect.right || point.y >= rect.bottom {
                 post(hwnd, CLOSE);
             } else if msg == WM_LBUTTONDOWN {
+                unsafe {
+                    SetCapture(hwnd);
+                }
                 post(hwnd, -16 - l.0 as u32 as isize);
             }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
+            unsafe {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
             if point.x >= 0 && point.y >= 0 {
                 post(hwnd, l.0 as u32 as isize);
             }
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
             return LRESULT(0);
         }
         WM_KEYDOWN => {

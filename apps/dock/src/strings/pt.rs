@@ -131,4 +131,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "Pesquisar janelas",
     task_view_empty: "Nenhuma janela correspondente",
     task_view_move_to: "Mover para",
+    hidden_icons_title: "Ícones ocultos",
+    hidden_icons_empty: "Nenhum ícone oculto",
+    hidden_icons_native: "Bandeja do sistema",
 };

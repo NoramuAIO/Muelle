@@ -131,4 +131,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "Rechercher des fenêtres",
     task_view_empty: "Aucune fenêtre correspondante",
     task_view_move_to: "Déplacer vers",
+    hidden_icons_title: "Icônes cachées",
+    hidden_icons_empty: "Aucune icône cachée",
+    hidden_icons_native: "Barre système",
 };

@@ -567,7 +567,6 @@ impl App {
         }
         if !self.config.hides_automatically() && !fullscreen {
             if let Some(appbar) = &mut self.appbar
-                && !appbar.is_reserved()
                 && let Some((edge, strip_rect, strip_screen)) = self.dock_clearance
             {
                 let thickness = match edge {
@@ -580,7 +579,7 @@ impl App {
                 appbar.reserve(edge, strip_screen, thickness);
             }
             if let Some((edge, strip, screen)) = self.dock_clearance {
-                tracker::keep_maximized_clear_of_dock(front, edge, strip, screen);
+                tracker::push_maximized_clear_of_dock(edge, strip, screen);
             }
         }
         // Windows sometimes omits the shell event when a full-screen app
@@ -638,6 +637,8 @@ impl App {
                 self.start_menu = None;
                 self.control_center = None;
                 self.accessory_widget = None;
+                self.hidden_icons = None;
+                self.toast_overlay = None;
                 self.alt_tab = None;
             }
             self.hide_if_unused()?;

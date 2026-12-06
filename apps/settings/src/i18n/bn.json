@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "ট্রে আইকন",
   "menuBarRightItemHiddenIcons": "লুকানো আইকন তীর",
   "menuBarRightItemTaskView": "টাস্ক ভিউ",
-  "menuBarRightItemWidgets": "উইজেট"
+  "menuBarRightItemWidgets": "উইজেট",
+  "dockSyncTaskbarPins": "Windows টাস্কবার পিনের সাথে সিঙ্ক করুন",
+  "dockSyncTaskbarPinsHint": "Windows টাস্কবারের পিন ও আনপিন স্বয়ংক্রিয়ভাবে প্রতিফলিত করে। ডক পিন অপরিবর্তিত রাখতে এটি বন্ধ রাখুন।",
+  "notificationsCustomToasts": "Muelle নোটিফিকেশন ব্যানার",
+  "notificationsCustomToastsHint": "সতর্কতা এলে Muelle-এর গ্লাস নোটিফিকেশন ব্যানার দেখায় (শুধু ক্লাসিক Windows ব্যানার ব্যবহার করতে বন্ধ করুন)।",
+  "startMenuDirectUninstall": "সম্ভব হলে সেটিংস না খুলেই সরাসরি আনইনস্টল করার চেষ্টা করুন",
+  "startMenuDirectUninstallHint": "সমর্থিত হলে সরাসরি অ্যাপের আনইনস্টলার চালায়; অন্যথায় সিস্টেম অ্যাপস তালিকায় সেই অ্যাপে যায়।",
+  "startMenuBuiltInCategories": "ডিফল্ট অন্তর্নির্মিত বিভাগ",
+  "startCatProductivity": "উৎপাদনশীলতা",
+  "startCatDeveloper": "ডেভেলপার",
+  "startCatCreativity": "সৃজনশীলতা",
+  "startCatUtilities": "ইউটিলিটি",
+  "startCatOther": "অন্যান্য",
+  "startMenuCategoryHide": "লুকান",
+  "startMenuCategoryRestore": "পুনরুদ্ধার করুন"
 }

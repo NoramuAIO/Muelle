@@ -81,6 +81,7 @@ export interface DockDetailedConfig {
   showSeparators: boolean;
   hidingBackground: string | null;
   hidingOpacity: number | null;
+  syncTaskbarPins: boolean;
   rightItems: MenuBarRightItemsConfig;
 }
 export interface MenuBarDetailedConfig {
@@ -103,6 +104,7 @@ export interface CalendarDetailedConfig {
   focusDefaultMinutes: number;
   focusStepMinutes: number;
   showNotifications: boolean;
+  customToasts: boolean;
   showCalendar: boolean;
   showFocus: boolean;
   weekStart: WeekStart;
@@ -119,6 +121,8 @@ export interface StartDetailedConfig {
   categoryShowAll: boolean;
   categoryItemLimit: number;
   customCategories: CustomStartCategory[];
+  hiddenCategories: string[];
+  directUninstall: boolean;
   categoryWidgetWidthPx: number;
   categoryWidgetColumns: number;
   showSearch: boolean;
@@ -242,6 +246,7 @@ export interface Config {
   dockMediaControls?: boolean;
   dockHidingBackground?: string | null;
   dockHidingOpacity?: number | null;
+  dockSyncTaskbarPins?: boolean;
   menuBarKeepWindowsBelow?: boolean;
   menuBarHidingBackground?: string | null;
   menuBarHidingOpacity?: number | null;
@@ -258,6 +263,7 @@ export interface Config {
   menuBarNotifications: boolean;
   /** Muelle's redesigned Notification, Calendar & Focus Center flyout. */
   menuBarNotificationCenter?: boolean;
+  notificationsCustomToasts?: boolean;
   notificationCenterShowNotifications?: boolean;
   notificationCenterShowCalendar?: boolean;
   notificationCenterShowFocus?: boolean;
@@ -278,6 +284,8 @@ export interface Config {
   startMenuCategoryShowAll?: boolean;
   startMenuCategoryLimit?: number;
   startMenuCustomCategories?: CustomStartCategory[];
+  startMenuHiddenCategories?: string[];
+  startMenuDirectUninstall?: boolean;
   startMenuAppearance?: Appearance | null;
   menuBarControlCenter?: boolean;
   controlCenterShowMedia?: boolean;

@@ -67,7 +67,8 @@ impl MenuBar {
             self.surface.SetOpacity(0.0)?;
         }
         self.place()?;
-        if animated && let Err(error) = self.animate_visibility(gfx, inside) {
+        if animated && let Err(error) = self.animate_visibility(gfx, inside, inside && !was_hiding)
+        {
             muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
             self.hide_until = None;
             self.reset_surface()?;
@@ -90,7 +91,12 @@ impl MenuBar {
         (self.bounds.bottom - self.bounds.top) as f32
     }
 
-    pub(super) fn animate_visibility(&mut self, gfx: &Gfx, shown: bool) -> Result<()> {
+    pub(super) fn animate_visibility(
+        &mut self,
+        gfx: &Gfx,
+        shown: bool,
+        from_parked: bool,
+    ) -> Result<()> {
         let c = &gfx.compositor;
         let ease = if shown {
             c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?
@@ -102,7 +108,11 @@ impl MenuBar {
         };
         let slide = c.CreateScalarKeyFrameAnimation()?;
         slide.SetDuration(duration)?;
-        slide.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        if from_parked {
+            slide.InsertKeyFrame(0.0, -self.reveal_lift())?;
+        } else {
+            slide.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        }
         slide.InsertKeyFrameWithEasingFunction(
             1.0,
             if shown { 0.0 } else { -self.reveal_lift() },
@@ -110,7 +120,11 @@ impl MenuBar {
         )?;
         let fade = c.CreateScalarKeyFrameAnimation()?;
         fade.SetDuration(duration)?;
-        fade.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        if from_parked {
+            fade.InsertKeyFrame(0.0, 0.0)?;
+        } else {
+            fade.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        }
         fade.InsertKeyFrameWithEasingFunction(1.0, if shown { 1.0 } else { 0.0 }, &ease)?;
         let batch = (!shown)
             .then(|| c.CreateScopedBatch(CompositionBatchTypes::Animation))

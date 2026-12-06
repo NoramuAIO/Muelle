@@ -609,7 +609,7 @@ impl MenuBar {
             self.surface
                 .SetOffset(Vector3::new(0.0, -self.reveal_lift(), 0.0))?;
             self.surface.SetOpacity(0.0)?;
-            if let Err(error) = self.animate_visibility(gfx, true) {
+            if let Err(error) = self.animate_visibility(gfx, true, true) {
                 muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
                 self.reset_surface()?;
             }

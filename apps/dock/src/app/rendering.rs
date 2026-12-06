@@ -159,6 +159,12 @@ impl App {
         if let Some(acc) = &self.accessory_widget {
             acc.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(hidden) = &self.hidden_icons {
+            hidden.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(toasts) = &self.toast_overlay {
+            toasts.refresh_backdrops(&self.gfx)?;
+        }
         if let Some(tab) = &self.alt_tab {
             tab.refresh_backdrops(&self.gfx)?;
         }

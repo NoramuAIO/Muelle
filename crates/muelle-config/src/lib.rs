@@ -108,6 +108,8 @@ pub struct Config {
     pub dock_hiding_background: Option<String>,
     /// Customize dock background opacity (`0..=100`%) while Automatic or Intelligent hiding is active.
     pub dock_hiding_opacity: Option<u8>,
+    /// Mirror Windows taskbar pins/unpins onto the Dock dynamically (off by default to keep Dock pins independent).
+    pub dock_sync_taskbar_pins: bool,
     /// Keep Menu Bar work-area clearance active so open apps stay below the top bar even in Automatic/Intelligent hiding.
     pub menu_bar_keep_windows_below: bool,
     /// Customize menu bar background color (`#RRGGBB`) while Automatic or Intelligent hiding is active.
@@ -141,6 +143,8 @@ pub struct Config {
     /// Use Muelle's redesigned Notification, Calendar & Focus center when clicking
     /// the menu bar clock or bell, instead of opening Windows' native pane.
     pub menu_bar_notification_center: bool,
+    /// Show Muelle's custom glass toast banners instead of relying only on Windows' native banners.
+    pub notifications_custom_toasts: bool,
     pub notification_center_show_notifications: bool,
     pub notification_center_show_calendar: bool,
     pub notification_center_show_focus: bool,
@@ -161,6 +165,10 @@ pub struct Config {
     pub start_menu_category_limit: u32,
     /// User-created Start categories and the app IDs assigned to them.
     pub start_menu_custom_categories: Vec<CustomStartCategory>,
+    /// Built-in default Start categories hidden/deleted by the user (`"productivity"`, `"developer"`, `"creativity"`, `"utilities"`, `"other"`).
+    pub start_menu_hidden_categories: Vec<String>,
+    /// Attempt launching direct app uninstallers from Start context menu without opening Settings when possible.
+    pub start_menu_direct_uninstall: bool,
     /// Keep the Start menu Pinned section at compact 1-row height and scroll vertically.
     pub start_menu_pinned_scroll: bool,
     /// Maximum apps displayed in Start Pinned (`0` shows all).
@@ -452,6 +460,21 @@ pub(crate) fn sanitize_custom_categories(
         .collect()
 }
 
+pub(crate) fn sanitize_hidden_categories(categories: Vec<String>) -> Vec<String> {
+    let mut cleaned = Vec::new();
+    for category in categories {
+        let key = category.trim().to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "productivity" | "developer" | "creativity" | "utilities" | "other"
+        ) && !cleaned.iter().any(|existing| existing == &key)
+        {
+            cleaned.push(key);
+        }
+    }
+    cleaned
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WeatherLocationMode {
@@ -711,6 +734,8 @@ impl Config {
         self.start_menu_pinned_max = sanitize_pinned_max(self.start_menu_pinned_max);
         self.start_menu_custom_categories =
             sanitize_custom_categories(self.start_menu_custom_categories);
+        self.start_menu_hidden_categories =
+            sanitize_hidden_categories(self.start_menu_hidden_categories);
         self.alt_tab_max_columns = if self.alt_tab_max_columns == 0 {
             5
         } else {
@@ -761,6 +786,7 @@ impl Default for Config {
             dock_media_controls: true,
             dock_hiding_background: None,
             dock_hiding_opacity: None,
+            dock_sync_taskbar_pins: false,
             menu_bar_keep_windows_below: true,
             menu_bar_hiding_background: None,
             menu_bar_hiding_opacity: None,
@@ -774,6 +800,7 @@ impl Default for Config {
             menu_bar_island_hover_expand: false,
             menu_bar_notifications: false,
             menu_bar_notification_center: true,
+            notifications_custom_toasts: true,
             notification_center_show_notifications: true,
             notification_center_show_calendar: true,
             notification_center_show_focus: true,
@@ -789,6 +816,8 @@ impl Default for Config {
             start_menu_category_show_all: false,
             start_menu_category_limit: 6,
             start_menu_custom_categories: Vec::new(),
+            start_menu_hidden_categories: Vec::new(),
+            start_menu_direct_uninstall: false,
             start_menu_pinned_scroll: true,
             start_menu_pinned_max: 0,
             start_menu_pinned: None,

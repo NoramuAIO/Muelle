@@ -134,6 +134,9 @@ pub struct Strings {
     pub task_view_search: &'static str,
     pub task_view_empty: &'static str,
     pub task_view_move_to: &'static str,
+    pub hidden_icons_title: &'static str,
+    pub hidden_icons_empty: &'static str,
+    pub hidden_icons_native: &'static str,
 }
 
 /// 0 = not chosen yet (follow Windows). Nonzero values identify static catalogs.

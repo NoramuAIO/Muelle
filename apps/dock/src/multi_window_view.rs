@@ -26,11 +26,11 @@ use windows::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HWND_TOPMOST,
-                IDC_HAND, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE,
+                IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SWP_NOACTIVATE,
                 SWP_SHOWWINDOW, SetTimer, SetWindowPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-                WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR,
+                WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -82,7 +82,7 @@ impl Default for MediaCardStyle {
     }
 }
 const OPEN_SECONDS: f32 = 0.2;
-const LEAVE_DELAY: Duration = Duration::from_millis(400);
+const LEAVE_DELAY: Duration = Duration::from_millis(120);
 
 /// Pure layout shared by rendering and hit testing, including negative-origin
 /// monitors. Overflow is paged instead of shrinking previews to unreadable sizes.
@@ -513,7 +513,7 @@ impl MultiWindowView {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(multi_window_view_proc),
                 hInstance: instance.into(),
-                hCursor: LoadCursorW(None, IDC_HAND)?,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -807,6 +807,30 @@ impl MultiWindowView {
         if let (Some(mr), Some(session)) = (self.layout.media_rect, self.media.clone()) {
             self.rebuild_media_pill(gfx, &layers, mr, &session, ink)?;
         }
+        let mut cursor_zones: Vec<(RECT, crate::cursor::HoverCursor)> = self
+            .layout
+            .cards
+            .iter()
+            .map(|&rect| (rect, crate::cursor::HoverCursor::Hand))
+            .collect();
+        if self.layout.media_rect.is_some() {
+            const CONTROLS: [media::Control; 3] = [
+                media::Control::Previous,
+                media::Control::PlayPause,
+                media::Control::Next,
+            ];
+            for (&rect, control) in self.layout.media_buttons.iter().zip(CONTROLS) {
+                let supported = self.media.as_ref().is_some_and(|s| match control {
+                    media::Control::Previous => s.previous,
+                    media::Control::PlayPause => s.toggle,
+                    media::Control::Next => s.next,
+                });
+                if supported {
+                    cursor_zones.push((rect, crate::cursor::HoverCursor::Hand));
+                }
+            }
+        }
+        crate::cursor::set_zones(self.hwnd, cursor_zones);
         if let Some(target) = &self.target {
             target.SetRoot(&root)?;
         }
@@ -1470,6 +1494,7 @@ impl MultiWindowView {
 
 impl Drop for MultiWindowView {
     fn drop(&mut self) {
+        crate::cursor::clear(self.hwnd);
         self.clear_peek();
         // Release DWM relationships and composition target before the HWND.
         self.thumbnails.sync(&[]);
@@ -1490,6 +1515,16 @@ unsafe extern "system" fn multi_window_view_proc(
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER if w.0 == TIMER => app::multi_window_view_tick(),
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
+            return LRESULT(0);
+        }
+        WM_SETCURSOR => {
+            if let Some(res) = crate::cursor::handle_set_cursor(hwnd, l) {
+                return res;
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+        }
         WM_LBUTTONDOWN => app::multi_window_view_press(),
         WM_LBUTTONUP => app::multi_window_view_release(),
         WM_MBUTTONUP => app::multi_window_view_middle_click(),

@@ -309,6 +309,9 @@ pub fn run() -> Result<()> {
             notif_state: muelle_shell::notifications::NotificationState::load(
                 &muelle_shell::notifications::NotificationState::default_path(),
             ),
+            toast_watch: None,
+            toast_overlay: None,
+            hidden_icons: None,
             focus_timer: muelle_core::calendar::FocusTimer::new(),
             start_menu: None,
             start_apps: None,
@@ -468,6 +471,7 @@ pub fn run() -> Result<()> {
             visual,
             super::CONFIGS_CHANGED,
         );
+        app.sync_toast_watcher();
         muelle_shell::winkey::configure_alt_tab(
             super::ALT_TAB_KEY,
             app.config.alt_tab_custom && app.detailed.alt_tab.custom_enabled,

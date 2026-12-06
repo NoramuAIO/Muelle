@@ -96,6 +96,17 @@ pub(super) fn run_outside(outside: Outside) {
         Outside::ToggleTaskView => {
             with_app("vista de tareas", App::toggle_task_view);
         }
+        Outside::ToggleHiddenIcons {
+            screen,
+            anchor_x,
+            bar_bottom,
+            system_anchor,
+            promoted,
+        } => {
+            with_app("iconos ocultos", |app| {
+                app.toggle_hidden_icons(screen, anchor_x, bar_bottom, system_anchor, promoted)
+            });
+        }
         Outside::ToggleAccessoryWidget {
             screen,
             anchor_x,
@@ -239,14 +250,18 @@ pub(super) fn run_outside(outside: Outside) {
                         .ok();
                 }
                 Some(ACT_UNINSTALL) => {
+                    let mut direct = false;
                     with_app("cerrar inicio", |app| {
+                        direct = app.config.start_menu_direct_uninstall;
                         app.start_menu = None;
                         app.hide_if_unused()
                     });
                     thread::Builder::new()
                         .name("muelle-uninstall".into())
                         .spawn(move || {
-                            if let Err(err) = muelle_shell::apps::uninstall_app(&app_id) {
+                            if let Err(err) =
+                                muelle_shell::apps::uninstall_app(&app_id, &app_name, direct)
+                            {
                                 eprintln!("muelle: desinstalar: {err}");
                             }
                         })

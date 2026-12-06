@@ -137,4 +137,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "البحث في النوافذ",
     task_view_empty: "لا توجد نوافذ مطابقة",
     task_view_move_to: "نقل إلى",
+    hidden_icons_title: "الرموز المخفية",
+    hidden_icons_empty: "لا توجد رموز مخفية",
+    hidden_icons_native: "شريط النظام",
 };

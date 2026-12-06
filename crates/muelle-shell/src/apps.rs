@@ -509,32 +509,118 @@ unsafe fn take_pwstr(ptr: PWSTR) -> Option<String> {
     }
 }
 
-/// Opens Windows Installed Apps settings (or direct uninstaller when matched cleanly)
-/// so the user can uninstall `id` safely with native Windows confirmation.
-pub fn uninstall_app(id: &str) -> Result<(), String> {
+/// Opens Windows Installed Apps settings navigated to the app (default), or attempts
+/// direct app uninstallation first without opening Settings when `direct` is enabled.
+pub fn uninstall_app(id: &str, name: &str, direct: bool) -> Result<(), String> {
     let resolved = crate::pins::expand_known_folder_path(id)
         .or_else(|| crate::pins::apps_folder_target(id).map(|(t, _)| t))
         .unwrap_or_else(|| id.to_owned());
-    if let Some(uninstall_cmd) = lookup_uninstall_command(&resolved) {
-        return crate::launcher::open(&uninstall_cmd).map_err(|e| e.to_string());
+
+    if direct {
+        if let Some((cmd, args)) = lookup_uninstall_command(&resolved, name, true) {
+            if let Err(err) = crate::launcher::open_with_args(&cmd, args.as_deref()) {
+                return Err(err.to_string());
+            }
+            return Ok(());
+        }
+        if let Some(pkg_family) = id
+            .strip_prefix("shell:AppsFolder\\")
+            .and_then(|s| s.split('!').next())
+            .filter(|p| {
+                p.contains('_')
+                    && p.len() <= 160
+                    && p.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            })
+        {
+            let pkg_prefix = pkg_family.rsplit_once('_').map_or(pkg_family, |(p, _)| p);
+            if !pkg_prefix.is_empty()
+                && Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        &format!(
+                            "Get-AppxPackage -Name '{pkg_prefix}' | Remove-AppxPackage -ErrorAction Stop"
+                        ),
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .is_ok()
+            {
+                return Ok(());
+            }
+        }
     }
-    crate::launcher::open("ms-settings:appsfeatures").map_err(|e| e.to_string())
+
+    let search_term = if !name.trim().is_empty() {
+        name.trim().to_owned()
+    } else {
+        Path::new(&resolved)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    crate::launcher::open("ms-settings:appsfeatures").map_err(|e| e.to_string())?;
+    if !search_term.is_empty() {
+        std::thread::Builder::new()
+            .name("muelle-settings-search".into())
+            .spawn(move || {
+                focus_installed_apps_search(&search_term);
+            })
+            .ok();
+    }
+    Ok(())
 }
 
-fn lookup_uninstall_command(id: &str) -> Option<String> {
+fn split_command_and_args(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let exe = rest[..end].trim().to_owned();
+        let args = rest[end + 1..].trim();
+        return (!exe.is_empty()).then(|| (exe, (!args.is_empty()).then(|| args.to_owned())));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(pos) = lower.find(".exe") {
+        let split_at = pos + 4;
+        let exe = trimmed[..split_at].trim().to_owned();
+        let args = trimmed[split_at..].trim();
+        return (!exe.is_empty()).then(|| (exe, (!args.is_empty()).then(|| args.to_owned())));
+    }
+    None
+}
+
+fn lookup_uninstall_command(
+    id: &str,
+    app_name: &str,
+    quiet: bool,
+) -> Option<(String, Option<String>)> {
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey,
         RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
     };
 
-    let exe_name = std::path::Path::new(id)
+    let exe_name = Path::new(id)
         .file_name()
         .and_then(|n| n.to_str())
         .map(str::to_ascii_lowercase)
         .filter(|s| s.ends_with(".exe"));
-    let exe_name = exe_name?;
-    let needle = exe_name.trim_end_matches(".exe");
-    let roots: [(HKEY, windows::core::PCWSTR); 2] = [
+    let exe_stem = exe_name
+        .as_deref()
+        .map(|s| s.trim_end_matches(".exe").to_owned())
+        .unwrap_or_default();
+    let app_name_lc = app_name.trim().to_ascii_lowercase();
+    if exe_name.is_none() && app_name_lc.is_empty() {
+        return None;
+    }
+
+    let roots: [(HKEY, windows::core::PCWSTR); 3] = [
         (
             HKEY_CURRENT_USER,
             windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -542,6 +628,10 @@ fn lookup_uninstall_command(id: &str) -> Option<String> {
         (
             HKEY_LOCAL_MACHINE,
             windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            windows::core::w!(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
         ),
     ];
 
@@ -559,7 +649,7 @@ fn lookup_uninstall_command(id: &str) -> Option<String> {
                 RegEnumKeyExW(
                     parent,
                     idx,
-                    Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                    Some(PWSTR(name_buf.as_mut_ptr())),
                     &mut len,
                     None,
                     None,
@@ -627,21 +717,36 @@ fn lookup_uninstall_command(id: &str) -> Option<String> {
             let display_name = read_sz(windows::core::w!("DisplayName"))
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            let cmd = if display_icon.contains(&exe_name) || display_name == needle {
-                read_sz(windows::core::w!("UninstallString"))
+            let matched = exe_name
+                .as_deref()
+                .is_some_and(|exe| display_icon.contains(exe))
+                || (!exe_stem.is_empty() && display_name == exe_stem)
+                || (!app_name_lc.is_empty()
+                    && (display_name == app_name_lc
+                        || (app_name_lc.len() >= 4 && display_name.starts_with(&app_name_lc))));
+            let cmd_raw = if matched {
+                quiet
+                    .then(|| read_sz(windows::core::w!("QuietUninstallString")))
+                    .flatten()
+                    .or_else(|| read_sz(windows::core::w!("UninstallString")))
             } else {
                 None
             };
             unsafe {
                 let _ = RegCloseKey(child);
             }
-            if let Some(cmd) =
-                cmd.filter(|s| s.to_ascii_lowercase().contains(".exe") && !s.contains(' '))
+            if let Some(raw) = cmd_raw
+                && let Some((exe, args)) = split_command_and_args(&raw)
             {
+                let fixed_args = if exe.to_ascii_lowercase().ends_with("msiexec.exe") {
+                    args.map(|a| a.replace("/I{", "/X{").replace("/i{", "/X{"))
+                } else {
+                    args
+                };
                 unsafe {
                     let _ = RegCloseKey(parent);
                 }
-                return Some(cmd);
+                return Some((exe, fixed_args));
             }
         }
         unsafe {
@@ -649,6 +754,72 @@ fn lookup_uninstall_command(id: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn focus_installed_apps_search(query: &str) {
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, TreeScope_Descendants,
+        UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ValuePatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowTextW};
+    use windows::core::w;
+
+    // SAFETY: Balanced STA COM init on this one-shot worker thread for UIA navigation.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+        return;
+    }
+    for _ in 0..24 {
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        // SAFETY: Read-only window enumeration matching Windows Settings frame.
+        let settings_hwnd = unsafe {
+            let mut title = [0u16; 128];
+            let hwnd = FindWindowW(w!("ApplicationFrameWindow"), None).ok();
+            hwnd.filter(|&w| {
+                let len = GetWindowTextW(w, &mut title);
+                let text = String::from_utf16_lossy(&title[..len as usize]);
+                text.contains("Settings") || text.contains("Ayarlar") || !text.is_empty()
+            })
+        };
+        let Some(hwnd) = settings_hwnd else {
+            continue;
+        };
+        let filled = (|| -> windows::core::Result<bool> {
+            // SAFETY: UIA queries on the Settings window we just located.
+            unsafe {
+                let uia: IUIAutomation = windows::Win32::System::Com::CoCreateInstance(
+                    &CUIAutomation,
+                    None,
+                    windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+                )?;
+                let root = uia.ElementFromHandle(hwnd)?;
+                let edit_cond = uia.CreatePropertyCondition(
+                    UIA_ControlTypePropertyId,
+                    &UIA_EditControlTypeId.0.into(),
+                )?;
+                let edits = root.FindAll(TreeScope_Descendants, &edit_cond)?;
+                let count = edits.Length()?;
+                for idx in 0..count {
+                    let el = edits.GetElement(idx)?;
+                    if let Ok(vp) =
+                        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    {
+                        let _ = el.SetFocus();
+                        vp.SetValue(&windows::core::BSTR::from(query))?;
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        })();
+        if matches!(filled, Ok(true)) {
+            break;
+        }
+    }
+    if hr.is_ok() {
+        // SAFETY: Balances successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
 }
 
 fn display_name(item: &IShellItem, sigdn: windows::Win32::UI::Shell::SIGDN) -> Option<String> {

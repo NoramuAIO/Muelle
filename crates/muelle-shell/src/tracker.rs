@@ -34,8 +34,9 @@ use windows::{
                 GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
                 IsWindowVisible, IsZoomed, PostMessageW, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
                 SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-                SetWindowPos, WINDOWPLACEMENT, WM_CLOSE, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_THICKFRAME,
+                SetWindowPos, WINDOWPLACEMENT, WM_CLOSE, WPF_RESTORETOMAXIMIZED, WS_CAPTION,
+                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE,
+                WS_THICKFRAME,
             },
         },
     },
@@ -655,7 +656,7 @@ pub fn keep_maximized_clear_of_dock(
     use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
     let window = HWND(hwnd as *mut _);
     // SAFETY: Read-only window state queries on a validated HWND.
-    let zoomed = unsafe {
+    let (zoomed, has_frame_or_caption) = unsafe {
         if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || is_cloaked(window) {
             return;
         }
@@ -663,7 +664,10 @@ pub fn keep_maximized_clear_of_dock(
         if style & WS_CHILD.0 != 0 {
             return;
         }
-        IsZoomed(window).as_bool()
+        (
+            IsZoomed(window).as_bool(),
+            style & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0,
+        )
     };
     let Some(visible) = visible_rect(hwnd) else {
         return;
@@ -671,7 +675,9 @@ pub fn keep_maximized_clear_of_dock(
     let Some((monitor, _work)) = monitor_rects_for(window) else {
         return;
     };
-    if monitor != dock_screen || fills_screen(window, monitor) {
+    if monitor != dock_screen
+        || ((!zoomed || !has_frame_or_caption) && fills_screen(window, monitor))
+    {
         return;
     }
     let fills_monitor_strip = !zoomed

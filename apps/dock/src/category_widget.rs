@@ -32,12 +32,12 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect,
-                HWND_TOPMOST, MA_ACTIVATE, RegisterClassW, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-                SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-                WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_ACTIVATE, RegisterClassW, SW_SHOW,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+                WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -994,6 +994,7 @@ fn create_cat_window(bounds: RECT) -> Result<HWND> {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(cat_window_proc),
                 hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 lpszClassName: class,
                 ..Default::default()
             });
@@ -1131,7 +1132,10 @@ unsafe extern "system" fn cat_window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
             }
             return LRESULT(0);
         }
-        WM_MOUSEMOVE => return LRESULT(0),
+        WM_MOUSEMOVE => {
+            crate::cursor::refresh(hwnd);
+            return LRESULT(0);
+        }
         WM_SETCURSOR => {
             if let Some(res) = handle_set_cursor(hwnd, l) {
                 return res;

@@ -244,6 +244,7 @@ impl App {
         self.apply_menu_bar_setting();
         self.update_fullscreen()?;
         self.sync_notification_center()?;
+        self.sync_toast_watcher();
         muelle_shell::winkey::set_enabled(self.config.start_menu_custom);
         muelle_shell::winkey::set_alt_tab_enabled(
             self.config.alt_tab_custom && self.detailed.alt_tab.custom_enabled,
@@ -292,11 +293,23 @@ impl App {
             }
             return Ok(());
         };
+        if !self.config.dock_sync_taskbar_pins {
+            // Track taskbar pins without mutating the user's Dock pins unless sync is enabled.
+            if self.config.taskbar_pins.as_ref() != Some(&current) {
+                self.config.taskbar_pins = Some(current);
+                save_settings(&self.roster, &self.config);
+                if pruned {
+                    return self.refresh();
+                }
+                return Ok(());
+            }
+            if pruned {
+                save_settings(&self.roster, &self.config);
+                return self.refresh();
+            }
+            return Ok(());
+        }
         let Some(previous) = self.config.taskbar_pins.replace(current.clone()) else {
-            // First look since this feature: keep the dock as the user left it,
-            // but add the Store apps pinned in Windows. Versions before 0.1.7
-            // could not import them, so their absence was never a choice; on
-            // Windows 10 most default pins (Store, Mail) are Store apps.
             for id in current
                 .iter()
                 .filter(|id| id.starts_with("shell:AppsFolder\\"))
@@ -332,7 +345,7 @@ impl App {
             .roster
             .pinned_apps()
             .into_iter()
-            .filter(|id| !app_exists(id))
+            .filter(|id| !id.starts_with("shell:AppsFolder\\") && !app_exists(id))
             .collect();
         for id in &missing {
             self.roster.unpin(id);

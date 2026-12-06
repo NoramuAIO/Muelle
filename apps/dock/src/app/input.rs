@@ -248,6 +248,7 @@ impl App {
         self.notif_center = None;
         self.control_center = None;
         self.accessory_widget = None;
+        self.hidden_icons = None;
         if self.task_view.take().is_some() {
             let _ = self.stop_following();
         }
@@ -277,6 +278,7 @@ impl App {
             self.notif_center = None;
             self.control_center = None;
             self.accessory_widget = None;
+            self.hidden_icons = None;
         }
         let Some(entry) = self.hovered.and_then(|index| self.entries.get(index)) else {
             return Ok(());

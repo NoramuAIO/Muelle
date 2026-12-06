@@ -224,6 +224,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
             guid: None,
             uid: Some(fixture.data.uID),
             executable: Some(std::env::current_exe()?),
+            is_promoted: None,
         };
         let owners = registry::owners(std::slice::from_ref(&record));
         assert!(

@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "Значки трея",
   "menuBarRightItemHiddenIcons": "Стрелка скрытых значков",
   "menuBarRightItemTaskView": "Представление задач",
-  "menuBarRightItemWidgets": "Виджеты"
+  "menuBarRightItemWidgets": "Виджеты",
+  "dockSyncTaskbarPins": "Синхронизация с закреплёнными Windows",
+  "dockSyncTaskbarPinsHint": "Автоматически повторяет закрепление с панели задач Windows. Оставьте выключенным, чтобы значки Dock не менялись сами по себе.",
+  "notificationsCustomToasts": "Уведомления Muelle",
+  "notificationsCustomToastsHint": "Показывает стеклянные карточки уведомлений Muelle (отключите, чтобы оставить только классические уведомления Windows).",
+  "startMenuDirectUninstall": "Пытаться удалить напрямую без открытия Параметров",
+  "startMenuDirectUninstallHint": "По возможности сразу запускает деинсталлятор приложения; иначе открывает установленные приложения на этом элементе.",
+  "startMenuBuiltInCategories": "Стандартные категории",
+  "startCatProductivity": "Продуктивность",
+  "startCatDeveloper": "Разработка",
+  "startCatCreativity": "Творчество",
+  "startCatUtilities": "Утилиты",
+  "startCatOther": "Другое",
+  "startMenuCategoryHide": "Скрыть",
+  "startMenuCategoryRestore": "Восстановить"
 }

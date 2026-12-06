@@ -137,4 +137,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "Поиск окон",
     task_view_empty: "Подходящие окна не найдены",
     task_view_move_to: "Переместить на",
+    hidden_icons_title: "Скрытые значки",
+    hidden_icons_empty: "Нет скрытых значков",
+    hidden_icons_native: "Системный лоток",
 };

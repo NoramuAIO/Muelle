@@ -33,6 +33,67 @@ pub struct Icon {
     pub image: Arc<IconImage>,
     png: Arc<[u8]>,
 }
+#[derive(Clone)]
+pub struct HiddenIcon {
+    pub name: String,
+    pub image: Option<Arc<IconImage>>,
+    pub hwnds: Vec<isize>,
+}
+
+/// Enumerates live tray apps currently held in the Windows overflow/hidden area
+/// (non-promoted `NotifyIconSettings` records backed by a running process/window).
+#[must_use]
+pub fn hidden_icons_snapshot(promoted: &Snapshot) -> Vec<HiddenIcon> {
+    let records = registry::records();
+    let owners = registry::owners(&records);
+    let mut out = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
+    for record in records {
+        if promoted.icons().iter().any(|p| p.id == record.id) {
+            continue;
+        }
+        let hwnds = record
+            .executable
+            .as_ref()
+            .and_then(|p| owners.get(&registry::path_key(p)))
+            .cloned()
+            .unwrap_or_default();
+        let has_live_loc = registry::location(&record, &owners).is_some();
+        let is_hidden_flag = record.is_promoted == Some(0);
+        if hwnds.is_empty() && !(is_hidden_flag && has_live_loc) {
+            continue;
+        }
+        let exe_str = record
+            .executable
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = if !exe_str.is_empty() {
+            let display = muelle_shell::names::display_name(&exe_str);
+            if !display.is_empty() && !display.eq_ignore_ascii_case(&exe_str) {
+                display
+            } else {
+                record
+                    .executable
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("App")
+                    .to_owned()
+            }
+        } else {
+            continue;
+        };
+        if !seen_names.insert(name.to_lowercase()) {
+            continue;
+        }
+        let image = registry::snapshot(record.id).and_then(|png| decode(&png).map(Arc::new));
+        out.push(HiddenIcon { name, image, hwnds });
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot(Arc<Vec<Icon>>);
 impl Snapshot {

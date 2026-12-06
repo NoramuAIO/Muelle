@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "सिस्टम ट्रे आइकन",
   "menuBarRightItemHiddenIcons": "छिपे हुए आइकन तीर",
   "menuBarRightItemTaskView": "टास्क व्यू",
-  "menuBarRightItemWidgets": "विजेट्स"
+  "menuBarRightItemWidgets": "विजेट्स",
+  "dockSyncTaskbarPins": "Windows टास्कबार पिन के साथ सिंक करें",
+  "dockSyncTaskbarPinsHint": "Windows टास्कबार से पिन और अनपिन स्वतः मिरर करता है। डॉक पिन स्थिर रखने के लिए इसे बंद छोड़ें।",
+  "notificationsCustomToasts": "Muelle अधिसूचना बैनर",
+  "notificationsCustomToastsHint": "अधिसूचना आने पर Muelle के ग्लास बैनर दिखाता है (केवल क्लासिक Windows बैनर के लिए बंद करें)।",
+  "startMenuDirectUninstall": "यदि संभव हो तो सेटिंग्स खोले बिना सीधे अनइंस्टॉल करें",
+  "startMenuDirectUninstallHint": "समर्थित होने पर सीधे ऐप का अनइंस्टॉलर चलाता है; अन्यथा सिस्टम ऐप्स सूची को उस ऐप पर खोलता है।",
+  "startMenuBuiltInCategories": "डिफ़ॉल्ट अंतर्निहित श्रेणियाँ",
+  "startCatProductivity": "उत्पादकता",
+  "startCatDeveloper": "डेवलपर",
+  "startCatCreativity": "रचनात्मकता",
+  "startCatUtilities": "यूटिलिटीज़",
+  "startCatOther": "अन्य",
+  "startMenuCategoryHide": "छिपाएँ",
+  "startMenuCategoryRestore": "बहाल करें"
 }

@@ -137,4 +137,7 @@ pub(super) const TEXT: Strings = Strings {
     task_view_search: "विंडो खोजें",
     task_view_empty: "कोई मेल खाती विंडो नहीं",
     task_view_move_to: "यहाँ ले जाएँ",
+    hidden_icons_title: "छिपे हुए आइकन",
+    hidden_icons_empty: "कोई छिपा हुआ ट्रे आइकन नहीं",
+    hidden_icons_native: "सिस्टम ट्रे",
 };

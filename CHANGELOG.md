@@ -50,6 +50,20 @@ copia la sección de la versión que se publica a la release de GitHub.
   View clicks to Muelle's custom Win+Tab overlay when enabled, and added
   per-item visibility settings for right-side Menu Bar status items
   (`menuBarRightItems`).
+- Added opt-in Windows taskbar pin syncing (`dockSyncTaskbarPins`, off by
+  default so manual Dock pins never change unexpectedly), custom Muelle frosted
+  glass notification toast banners (`notificationsCustomToasts`), redesigned
+  frosted Hidden Icons overflow popup, built-in Start category hide/restore
+  controls (`startMenuHiddenCategories`), direct uninstall mode with Settings
+  UI Automation fallback (`startMenuDirectUninstall`), animated Start app hover
+  highlights, and animated sky ambience effects inside the Weather Forecast hero
+  card.
+- Fixed Always-Visible Dock edge work-area reservation & maximized captioned
+  window clearance, Bottom/Side Dock weather card hover expansion & proportions,
+  Dock hover preview leave responsiveness, Weather city text field initialization
+  in Settings, pointer cursor zones across all Muelle popups, empty-space
+  click dismissal across popups, and smooth GPU-interpolated Menu Bar slide
+  reveals, media progress bars, and volume sliders.
 
 ### Español
 
@@ -94,6 +108,20 @@ copia la sección de la versión que se publica a la release de GitHub.
   `ms-settings:network-ethernet`, conectado el botón de Vista de tareas de la
   barra superior al overlay Win+Tab de Muelle y añadidos ajustes por elemento
   para el lado derecho de la barra (`menuBarRightItems`).
+- Añadidas la sincronización opcional de anclajes de la barra de tareas
+  (`dockSyncTaskbarPins`, desactivada por defecto para no alterar tus anclajes),
+  notificaciones emergentes translúcidas propias de Muelle
+  (`notificationsCustomToasts`), popup rediseñado de iconos ocultos,
+  ocultamiento/restauración de categorías predeterminadas de Inicio
+  (`startMenuHiddenCategories`), desinstalación directa o guiada por UI
+  Automation (`startMenuDirectUninstall`), resaltado animado al pasar el cursor
+  en Inicio y efectos atmosféricos animados en la tarjeta principal del Clima.
+- Corregida la reserva de área de trabajo del Dock Siempre visible y el ajuste
+  de ventanas maximizadas, la expansión y proporciones de la tarjeta del clima
+  en Docks inferiores/laterales, el cierre rápido de vistas previas del Dock,
+  la visualización de la ciudad guardada en Ajustes, las zonas de cursor y cierre
+  al hacer clic fuera en todos los popups, y las animaciones GPU suaves de la
+  barra superior, barra musical y deslizador de volumen.
 
 ## [0.1.31]
 

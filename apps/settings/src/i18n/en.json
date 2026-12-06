@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "System tray icons",
   "menuBarRightItemHiddenIcons": "Hidden icons arrow",
   "menuBarRightItemTaskView": "Task View",
-  "menuBarRightItemWidgets": "Widgets"
+  "menuBarRightItemWidgets": "Widgets",
+  "dockSyncTaskbarPins": "Sync with Windows taskbar pins",
+  "dockSyncTaskbarPinsHint": "Mirrors pins and unpins from the Windows taskbar automatically. Leave off so your Dock pins never change on their own.",
+  "notificationsCustomToasts": "Muelle notification banners",
+  "notificationsCustomToastsHint": "Shows Muelle's frosted notification popups when alerts arrive (turn off to use classic Windows banners only).",
+  "startMenuDirectUninstall": "Try uninstalling directly without opening Settings",
+  "startMenuDirectUninstallHint": "When possible, runs the app's own uninstaller directly; if not supported, opens Installed Apps in Settings navigated to the app.",
+  "startMenuBuiltInCategories": "Built-in default categories",
+  "startCatProductivity": "Productivity",
+  "startCatDeveloper": "Developer",
+  "startCatCreativity": "Creativity",
+  "startCatUtilities": "Utilities",
+  "startCatOther": "Other",
+  "startMenuCategoryHide": "Hide",
+  "startMenuCategoryRestore": "Restore"
 }

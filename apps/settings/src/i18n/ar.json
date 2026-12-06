@@ -380,5 +380,19 @@
   "menuBarRightItemTrayIcons": "رموز علبة النظام",
   "menuBarRightItemHiddenIcons": "سهم الرموز المخفية",
   "menuBarRightItemTaskView": "عرض المهام",
-  "menuBarRightItemWidgets": "الأدوات"
+  "menuBarRightItemWidgets": "الأدوات",
+  "dockSyncTaskbarPins": "مزامنة تثبيتات شريط مهام Windows",
+  "dockSyncTaskbarPinsHint": "يعكس التثبيت وإلغاء التثبيت تلقائيًا من شريط مهام Windows. اتركه متوقفًا للحفاظ على استقلالية رموز Dock.",
+  "notificationsCustomToasts": "لافتات إشعارات Muelle",
+  "notificationsCustomToastsHint": "يعرض بطاقات إشعارات Muelle الزجاجية عند وصول التنبيهات (أوقفه لاستخدام إشعارات Windows الكلاسيكية فقط).",
+  "startMenuDirectUninstall": "محاولة إلغاء التثبيت مباشرة دون فتح الإعدادات",
+  "startMenuDirectUninstallHint": "عند التوفر، يشغل برنامج إلغاء التثبيت الخاص بالتطبيق مباشرة؛ وإلا يفتح التطبيقات المثبتة عند التطبيق.",
+  "startMenuBuiltInCategories": "الفئات الافتراضية المدمجة",
+  "startCatProductivity": "الإنتاجية",
+  "startCatDeveloper": "التطوير",
+  "startCatCreativity": "الإبداع",
+  "startCatUtilities": "الأدوات المساعدة",
+  "startCatOther": "أخرى",
+  "startMenuCategoryHide": "إخفاء",
+  "startMenuCategoryRestore": "استعادة"
 }

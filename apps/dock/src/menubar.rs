@@ -48,9 +48,8 @@ use std::{
 use windows::{
     Foundation::TimeSpan,
     UI::Composition::{
-        CompositionBrush, CompositionObject, CompositionRoundedRectangleGeometry,
-        CompositionScopedBatch, CompositionSurfaceBrush, Compositor, ContainerVisual,
-        Desktop::DesktopWindowTarget, SpriteVisual,
+        CompositionBrush, CompositionScopedBatch, CompositionSurfaceBrush, Compositor,
+        ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
     },
     Win32::{
         Foundation::{HWND, POINT, RECT},
@@ -143,8 +142,8 @@ const CLOCK_TIMER: usize = 1;
 const POINTER_TIMER: usize = 2;
 const POINTER_CHECK_MS: u32 = 100;
 const HIDE_ANIMATION_TIMER: usize = 3;
-const REVEAL_MS: u32 = 220;
-const HIDE_MS: u32 = 180;
+const REVEAL_MS: u32 = 260;
+const HIDE_MS: u32 = 210;
 // Recovery only; normal completion comes from the compositor, not this timer.
 const HIDE_FALLBACK_MS: u32 = HIDE_MS + 250;
 const HIDE_ANIMATION_DONE: u32 = WM_APP + 29;
@@ -463,44 +462,48 @@ struct ExitAnimation {
 /// track labels and the rest of the menu bar keep their existing visual tree.
 struct VolumeControls {
     compositor: Compositor,
-    fill: CompositionRoundedRectangleGeometry,
+    fill: SpriteVisual,
     value: SpriteVisual,
     geometry: IslandGeometry,
-    height: f32,
-    position_percent: Option<u8>,
     label_percent: u8,
+    scale_y: Option<f32>,
 }
 
 /// Only the progress fill and time labels change while the popup is open.
 struct ProgressControls {
     compositor: Compositor,
-    fill: CompositionRoundedRectangleGeometry,
+    fill: SpriteVisual,
     elapsed: SpriteVisual,
     total: SpriteVisual,
     geometry: IslandGeometry,
     width: f32,
-    filled_w: Option<f32>,
+    fraction: Option<f32>,
     elapsed_seconds: Option<u64>,
     total_seconds: Option<u64>,
 }
 
-fn animate_geometry_vec2(
+fn animate_scalar(
     compositor: &Compositor,
-    geom: &CompositionRoundedRectangleGeometry,
+    visual: &SpriteVisual,
     property: &windows::core::HSTRING,
-    target: Vector2,
+    target: f32,
     duration_ms: i64,
+    linear: bool,
 ) -> Result<()> {
-    let anim = compositor.CreateVector2KeyFrameAnimation()?;
+    let anim = compositor.CreateScalarKeyFrameAnimation()?;
     anim.SetDuration(TimeSpan {
         Duration: duration_ms * 10_000,
     })?;
     anim.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
-    let ease = compositor
-        .CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
-    anim.InsertKeyFrameWithEasingFunction(1.0, target, &ease)?;
-    let obj: CompositionObject = geom.cast()?;
-    obj.StartAnimation(property, &anim)?;
+    if linear {
+        let lin = compositor.CreateLinearEasingFunction()?;
+        anim.InsertKeyFrameWithEasingFunction(1.0, target, &lin)?;
+    } else {
+        let ease = compositor
+            .CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
+        anim.InsertKeyFrameWithEasingFunction(1.0, target, &ease)?;
+    }
+    visual.StartAnimation(property, &anim)?;
     Ok(())
 }
 
@@ -508,28 +511,36 @@ impl ProgressControls {
     fn paint(&mut self, gfx: &Gfx, timeline: media::Timeline, now: Instant) -> Result<()> {
         let position = timeline.position_at(now);
         let px = |v| self.geometry.px(v);
-        let filled = self.width * (position.as_secs_f64() / timeline.duration.as_secs_f64()) as f32;
-        let target_size = Vector2::new(filled, px(4.0));
-        let prev = self.filled_w.replace(filled);
+        let dur_secs = timeline.duration.as_secs_f64().max(0.001);
+        let cur_frac = (position.as_secs_f64() / dur_secs).clamp(0.0, 1.0) as f32;
+        let advancing = timeline.advancing(now);
+        let target_frac = if advancing {
+            ((position.as_secs_f64() + 0.25) / dur_secs).clamp(0.0, 1.0) as f32
+        } else {
+            cur_frac
+        };
+        let prev = self.fraction.replace(cur_frac);
         if let Some(prev) = prev
-            && (filled - prev).abs() >= 0.25
+            && (target_frac - prev).abs() >= 0.0005
             && system::animations_enabled()
         {
-            let ms = if (filled - prev).abs() > px(12.0) {
-                180
-            } else {
-                230
-            };
-            if animate_geometry_vec2(&self.compositor, &self.fill, h!("Size"), target_size, ms)
-                .is_err()
+            let big_jump = (cur_frac - prev).abs() > 0.05 || !advancing;
+            let ms = if big_jump { 150 } else { 255 };
+            if animate_scalar(
+                &self.compositor,
+                &self.fill,
+                h!("Scale.X"),
+                target_frac,
+                ms,
+                !big_jump,
+            )
+            .is_err()
             {
-                self.fill.SetSize(target_size)?;
+                self.fill.SetScale(Vector3::new(cur_frac, 1.0, 1.0))?;
             }
         } else {
-            self.fill.SetSize(target_size)?;
+            self.fill.SetScale(Vector3::new(cur_frac, 1.0, 1.0))?;
         }
-        self.fill
-            .SetCornerRadius(Vector2::new(px(2.0).min(filled / 2.0), px(2.0)))?;
         for (visual, cached, seconds, right) in [
             (
                 &self.elapsed,
@@ -571,28 +582,27 @@ impl ProgressControls {
 
 impl VolumeControls {
     fn move_to(&mut self, percent: u8) -> Result<()> {
-        if self.position_percent == Some(percent) {
+        let frac = (f32::from(percent) / 100.0).clamp(0.0, 1.0);
+        if self.scale_y.is_some_and(|v| (v - frac).abs() <= 0.001) {
             return Ok(());
         }
-        let px = |v| self.geometry.px(v);
-        let filled = self.height * f32::from(percent) / 100.0;
-        let size = Vector2::new(px(4.0), filled);
-        let offset = Vector2::new(0.0, self.height - filled);
-        if self.position_percent.is_some() && system::animations_enabled() {
-            let s_err = animate_geometry_vec2(&self.compositor, &self.fill, h!("Size"), size, 90);
-            let o_err =
-                animate_geometry_vec2(&self.compositor, &self.fill, h!("Offset"), offset, 90);
-            if s_err.is_err() || o_err.is_err() {
-                self.fill.SetSize(size)?;
-                self.fill.SetOffset(offset)?;
+        let prev = self.scale_y.replace(frac);
+        if prev.is_some() && system::animations_enabled() {
+            if animate_scalar(
+                &self.compositor,
+                &self.fill,
+                h!("Scale.Y"),
+                frac,
+                130,
+                false,
+            )
+            .is_err()
+            {
+                self.fill.SetScale(Vector3::new(1.0, frac, 1.0))?;
             }
         } else {
-            self.fill.SetSize(size)?;
-            self.fill.SetOffset(offset)?;
+            self.fill.SetScale(Vector3::new(1.0, frac, 1.0))?;
         }
-        self.fill
-            .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
-        self.position_percent = Some(percent);
         Ok(())
     }
 
