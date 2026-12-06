@@ -1,11 +1,19 @@
 //! Installed applications catalog (`shell:AppsFolder`), categorization, user
 //! profile display name, and system power actions for Muelle's Start menu.
 
-use std::{collections::HashSet, env, os::windows::process::CommandExt, process::Command};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    env,
+    os::windows::process::CommandExt,
+    path::Path,
+    process::Command,
+};
 
 use windows::{
     Win32::{
         Foundation::RPC_E_CHANGED_MODE,
+        Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath},
         System::{
             Com::{
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
@@ -15,12 +23,12 @@ use windows::{
             Shutdown::LockWorkStation,
         },
         UI::Shell::{
-            BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
-            SHCreateItemInKnownFolder, SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING,
-            SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+            BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
+            KF_FLAG_DEFAULT, SHCreateItemInKnownFolder, SHGetKnownFolderItem,
+            SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
         },
     },
-    core::{HSTRING, PWSTR},
+    core::{HSTRING, Interface, PWSTR},
 };
 
 use crate::icons::{self, IconImage};
@@ -177,27 +185,126 @@ pub fn categorize_app(id: &str, name: &str) -> AppCategory {
     AppCategory::Other
 }
 
+/// Returns `true` when `s` is already a filesystem path, URI scheme, or `shell:` target.
+#[must_use]
+pub fn is_filesystem_or_uri(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let is_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let is_unc = s.starts_with("\\\\");
+    let lower = s.to_ascii_lowercase();
+    let is_scheme =
+        s.contains("://") || lower.starts_with("shell:") || lower.starts_with("ms-settings:");
+    is_drive || is_unc || is_scheme
+}
+
+fn id_search_stem(id: &str) -> Option<String> {
+    if !is_filesystem_or_uri(id) || crate::pins::strip_apps_folder(id).is_some() {
+        return None;
+    }
+    Path::new(id)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_lowercase)
+}
+
+fn word_prefix_match(name: &str, q: &str) -> bool {
+    name.split(|c: char| !c.is_alphanumeric())
+        .any(|word| !word.is_empty() && word.starts_with(q))
+}
+
+type RankedMatch<'a> = (&'a AppEntry, u8, bool, (u64, u64, u8), String);
+
+fn usage_score_for(
+    app: &AppEntry,
+    usage: &HashMap<String, (u64, u64)>,
+    pinned_boost: &HashSet<String>,
+) -> (u64, u64, u8) {
+    let lower = app.id.trim().to_ascii_lowercase();
+    let best = usage.get(&lower).copied().unwrap_or((0, 0));
+    let is_pinned = u8::from(pinned_boost.contains(&lower));
+    (best.0, best.1, is_pinned)
+}
+
+/// Filters `apps` and ranks exact/prefix/word matches together with optional
+/// launch-frequency prioritization (`prioritize_frequent`).
+#[must_use]
+pub fn filter_and_rank_apps<'a>(
+    apps: &'a [AppEntry],
+    query: &str,
+    usage: &HashMap<String, (u64, u64)>,
+    pinned_boost: &HashSet<String>,
+    prioritize_frequent: bool,
+) -> Vec<&'a AppEntry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        let mut all: Vec<(&'a AppEntry, (u64, u64, u8), String)> = apps
+            .iter()
+            .map(|app| {
+                let score = if prioritize_frequent {
+                    usage_score_for(app, usage, pinned_boost)
+                } else {
+                    (0, 0, 0)
+                };
+                (app, score, app.name.to_lowercase())
+            })
+            .collect();
+        if prioritize_frequent {
+            all.sort_by(|a, b| {
+                Reverse(a.1.0)
+                    .cmp(&Reverse(b.1.0))
+                    .then_with(|| Reverse(a.1.1).cmp(&Reverse(b.1.1)))
+                    .then_with(|| Reverse(a.1.2).cmp(&Reverse(b.1.2)))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+        }
+        return all.into_iter().map(|(app, _, _)| app).collect();
+    }
+
+    let q_chars = q.chars().count();
+    let mut matches: Vec<RankedMatch<'a>> = Vec::new();
+    for app in apps {
+        let name = app.name.to_lowercase();
+        let starts = name.starts_with(&q);
+        let tier = if name == q {
+            3
+        } else if starts || word_prefix_match(&name, &q) {
+            2
+        } else if name.contains(&q) {
+            1
+        } else if q_chars >= 2 && id_search_stem(&app.id).is_some_and(|stem| stem.contains(&q)) {
+            0
+        } else {
+            continue;
+        };
+        let score = if prioritize_frequent {
+            usage_score_for(app, usage, pinned_boost)
+        } else {
+            (0, 0, 0)
+        };
+        matches.push((app, tier, starts, score, name));
+    }
+
+    matches.sort_by(|a, b| {
+        Reverse(a.1)
+            .cmp(&Reverse(b.1))
+            .then_with(|| Reverse(a.3.0).cmp(&Reverse(b.3.0)))
+            .then_with(|| Reverse(a.3.1).cmp(&Reverse(b.3.1)))
+            .then_with(|| Reverse(a.2).cmp(&Reverse(b.2)))
+            .then_with(|| Reverse(a.3.2).cmp(&Reverse(b.3.2)))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+    matches.into_iter().map(|(app, _, _, _, _)| app).collect()
+}
+
 /// Filters `apps` by case-insensitive prefix and substring match against `query`.
 #[must_use]
 pub fn filter_apps<'a>(apps: &'a [AppEntry], query: &str) -> Vec<&'a AppEntry> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return apps.iter().collect();
-    }
-    let mut prefix = Vec::new();
-    let mut contains = Vec::new();
-    for app in apps {
-        let name = app.name.to_lowercase();
-        if name.starts_with(&q) {
-            prefix.push(app);
-        } else if name.contains(&q) || app.id.to_lowercase().contains(&q) {
-            contains.push(app);
-        }
-    }
-    prefix.sort_by_key(|a| a.name.to_lowercase());
-    contains.sort_by_key(|a| a.name.to_lowercase());
-    prefix.extend(contains);
-    prefix
+    let empty_usage = HashMap::new();
+    let empty_pins = HashSet::new();
+    filter_and_rank_apps(apps, query, &empty_usage, &empty_pins, false)
 }
 
 /// Returns the signed-in Windows account name (or `User` fallback).
@@ -344,11 +451,45 @@ fn read_shell_app(item: &IShellItem) -> Option<(String, String)> {
     if trimmed.is_empty() || trimmed.starts_with("ms-resource:") || trimmed.starts_with("@{") {
         return None;
     }
-    let parsing = display_name(item, SIGDN_DESKTOPABSOLUTEPARSING).or_else(|| {
-        display_name(item, SIGDN_PARENTRELATIVEPARSING)
-            .map(|rel| format!("shell:AppsFolder\\{rel}"))
-    })?;
-    let launch_id = if parsing.contains('\\') || parsing.contains(':') {
+    let parsing = display_name(item, SIGDN_DESKTOPABSOLUTEPARSING)
+        .or_else(|| display_name(item, SIGDN_PARENTRELATIVEPARSING))?;
+
+    let (prop_target, prop_args) =
+        item.cast::<IShellItem2>()
+            .ok()
+            .map_or((None, String::new()), |i2| {
+                // SAFETY: Read-only shell property lookups freed via CoTaskMemFree.
+                unsafe {
+                    let t = i2
+                        .GetString(&PKEY_Link_TargetParsingPath)
+                        .ok()
+                        .and_then(|p| take_pwstr(p));
+                    let a = i2
+                        .GetString(&PKEY_Link_Arguments)
+                        .ok()
+                        .and_then(|p| take_pwstr(p))
+                        .map_or_else(String::new, |s| s.trim().to_owned());
+                    (t, a)
+                }
+            });
+
+    let launch_id = if parsing.starts_with('{') {
+        if prop_args.is_empty()
+            && let Some(tgt) = prop_target.as_deref()
+            && is_filesystem_or_uri(tgt)
+            && !crate::pins::is_separate_app(&parsing, tgt)
+            && Path::new(tgt).exists()
+        {
+            tgt.to_owned()
+        } else if prop_args.is_empty()
+            && let Some(expanded) = crate::pins::expand_known_folder_path(&parsing)
+            && Path::new(&expanded).exists()
+        {
+            expanded
+        } else {
+            format!("shell:AppsFolder\\{parsing}")
+        }
+    } else if is_filesystem_or_uri(&parsing) {
         parsing
     } else {
         format!("shell:AppsFolder\\{parsing}")
@@ -356,10 +497,25 @@ fn read_shell_app(item: &IShellItem) -> Option<(String, String)> {
     Some((trimmed.to_owned(), launch_id))
 }
 
+unsafe fn take_pwstr(ptr: PWSTR) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Caller passes COM-allocated PWSTR.
+    unsafe {
+        let s = ptr.to_string().ok();
+        CoTaskMemFree(Some(ptr.0.cast()));
+        s.filter(|v| !v.is_empty())
+    }
+}
+
 /// Opens Windows Installed Apps settings (or direct uninstaller when matched cleanly)
 /// so the user can uninstall `id` safely with native Windows confirmation.
 pub fn uninstall_app(id: &str) -> Result<(), String> {
-    if let Some(uninstall_cmd) = lookup_uninstall_command(id) {
+    let resolved = crate::pins::expand_known_folder_path(id)
+        .or_else(|| crate::pins::apps_folder_target(id).map(|(t, _)| t))
+        .unwrap_or_else(|| id.to_owned());
+    if let Some(uninstall_cmd) = lookup_uninstall_command(&resolved) {
         return crate::launcher::open(&uninstall_cmd).map_err(|e| e.to_string());
     }
     crate::launcher::open("ms-settings:appsfeatures").map_err(|e| e.to_string())

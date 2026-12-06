@@ -65,10 +65,20 @@ pub fn open(id: &str) -> Result<(), LaunchError> {
     shell_execute(w!("open"), id, None)
 }
 
+/// Opens `id` with explicit command-line `arguments`.
+pub fn open_with_args(id: &str, arguments: Option<&str>) -> Result<(), LaunchError> {
+    shell_execute(w!("open"), id, arguments)
+}
+
 /// Opens `id` as administrator, with the UAC prompt, as the taskbar's
 /// "Run as administrator" and Ctrl+Shift+click do.
 pub fn open_as_admin(id: &str) -> Result<(), LaunchError> {
     shell_execute(w!("runas"), id, None)
+}
+
+/// Opens `id` as administrator with explicit command-line `arguments`.
+pub fn open_as_admin_with(id: &str, arguments: Option<&str>) -> Result<(), LaunchError> {
+    shell_execute(w!("runas"), id, arguments)
 }
 
 fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), LaunchError> {
@@ -121,10 +131,22 @@ fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), 
         ..Default::default()
     };
     // SAFETY: The strings live for the duration of the call.
-    unsafe { ShellExecuteExW(&mut request) }.map_err(|error| LaunchError {
-        id: id.to_owned(),
-        code: error.code().0 as isize,
-    })
+    match unsafe { ShellExecuteExW(&mut request) } {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if verb == w!("open") && id.to_ascii_lowercase().starts_with("shell:") {
+                request.lpVerb = PCWSTR::null();
+                // SAFETY: Retry default verb for shell namespace items (`shell:AppsFolder\...`).
+                if unsafe { ShellExecuteExW(&mut request) }.is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(LaunchError {
+                id: id.to_owned(),
+                code: error.code().0 as isize,
+            })
+        }
+    }
 }
 
 /// Opens `files` with the executable `app`.

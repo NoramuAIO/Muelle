@@ -135,6 +135,7 @@ impl Fixture {
             start_icons: Default::default(),
             start_icons_loading: Default::default(),
             desktop_pin_aliases: HashMap::new(),
+            app_usage: Default::default(),
             control_center: None,
             accessory_widget: None,
             alt_tab: None,

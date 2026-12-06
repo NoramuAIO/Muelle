@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "Linha compacta rolável de fixados",
   "startMenuPinnedScrollHint": "Exibe 1 linha compacta (~7 apps) com rolagem vertical pela roda do mouse.",
   "startMenuPinnedMax": "Máximo de apps fixados (0 = todos)",
-  "startMenuPinnedMaxHint": "Limita quantos apps fixados aparecem no Iniciar, ou deixe 0 para exibir todos."
+  "startMenuPinnedMaxHint": "Limita quantos apps fixados aparecem no Iniciar, ou deixe 0 para exibir todos.",
+  "startMenuPrioritizeFrequent": "Priorizar apps mais usados primeiro",
+  "startMenuPrioritizeFrequentHint": "Mostra primeiro os aplicativos abertos com mais frequência no Iniciar e nas buscas."
 }

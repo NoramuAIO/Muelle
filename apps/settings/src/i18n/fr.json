@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "Ligne compacte épinglée défilante",
   "startMenuPinnedScrollHint": "Affiche 1 ligne compacte (~7 apps) avec défilement vertical à la molette.",
   "startMenuPinnedMax": "Maximum d'apps épinglées (0 = toutes)",
-  "startMenuPinnedMaxHint": "Limite le nombre d'apps épinglées dans Démarrer, ou laissez à 0 pour tout afficher."
+  "startMenuPinnedMaxHint": "Limite le nombre d'apps épinglées dans Démarrer, ou laissez à 0 pour tout afficher.",
+  "startMenuPrioritizeFrequent": "Afficher les apps les plus utilisées en premier",
+  "startMenuPrioritizeFrequentHint": "Place en tête de Démarrer et des recherches les applications lancées le plus souvent."
 }

@@ -2,12 +2,15 @@
 //! Start menu category, complete with a dedicated search toggle, live filter,
 //! wheel scroll, and keyboard navigation.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use muelle_core::frame::DockEdge;
 use muelle_shell::{
-    apps::{AppEntry, filter_apps},
+    apps::{AppEntry, filter_and_rank_apps},
     icons::IconImage,
     system::accent_color,
 };
@@ -329,6 +332,9 @@ pub struct CategoryWidget {
     scale: f32,
     pub look: Look,
     icons: HashMap<String, Arc<IconImage>>,
+    usage_scores: HashMap<String, (u64, u64)>,
+    pinned_boost: HashSet<String>,
+    prioritize_frequent: bool,
     pub search_open: bool,
     pub query: String,
     scroll_offset: f32,
@@ -359,11 +365,15 @@ impl CategoryWidget {
         scale: f32,
         look: Look,
         icons: HashMap<String, Arc<IconImage>>,
+        usage_scores: HashMap<String, (u64, u64)>,
+        pinned_boost: HashSet<String>,
+        prioritize_frequent: bool,
         panel_width_px: f32,
         columns: usize,
         corner_radius_px: f32,
     ) -> Result<Self> {
-        let filtered: Vec<&AppEntry> = apps.iter().collect();
+        let filtered =
+            filter_and_rank_apps(&apps, "", &usage_scores, &pinned_boost, prioritize_frequent);
         let layout = CategoryLayout::compute_with_style(
             screen,
             dock_rect,
@@ -406,6 +416,9 @@ impl CategoryWidget {
             scale,
             look,
             icons,
+            usage_scores,
+            pinned_boost,
+            prioritize_frequent,
             search_open: false,
             query: String::new(),
             scroll_offset: 0.0,
@@ -446,13 +459,30 @@ impl CategoryWidget {
         let Some(CategoryAction::Launch(id)) = self.layout.hit(point, self.scroll_offset) else {
             return None;
         };
-        let entry = self.apps.iter().find(|app| app.id == id)?.clone();
+        let entry = self
+            .apps
+            .iter()
+            .find(|app| app.id.eq_ignore_ascii_case(&id))?
+            .clone();
         let mut screen = point;
         // SAFETY: Translates client coordinates cleanly for context menu anchoring.
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut screen);
         }
         Some((entry, screen))
+    }
+
+    pub fn set_usage(
+        &mut self,
+        gfx: &Gfx,
+        usage_scores: HashMap<String, (u64, u64)>,
+        pinned_boost: HashSet<String>,
+        prioritize_frequent: bool,
+    ) -> Result<()> {
+        self.usage_scores = usage_scores;
+        self.pinned_boost = pinned_boost;
+        self.prioritize_frequent = prioritize_frequent;
+        self.rebuild(gfx)
     }
 
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
@@ -478,7 +508,13 @@ impl CategoryWidget {
 
     pub fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
         let searching = !self.query.trim().is_empty();
-        let filtered = filter_apps(&self.apps, &self.query);
+        let filtered = filter_and_rank_apps(
+            &self.apps,
+            &self.query,
+            &self.usage_scores,
+            &self.pinned_boost,
+            self.prioritize_frequent,
+        );
         let next = CategoryLayout::compute_with_style(
             self.screen,
             self.dock_rect,

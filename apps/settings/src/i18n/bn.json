@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "স্ক্রলযোগ্য পিন করা সারি",
   "startMenuPinnedScrollHint": "একটি সারি (~7 অ্যাপ) দেখায় এবং মাউস হুইলে নিচে স্ক্রল করা যায়।",
   "startMenuPinnedMax": "সর্বাধিক পিন করা অ্যাপ (0 = সব)",
-  "startMenuPinnedMaxHint": "স্টার্টে কয়টি পিন করা অ্যাপ দেখাবে তা নির্ধারণ করুন, সব দেখতে 0 রাখুন।"
+  "startMenuPinnedMaxHint": "স্টার্টে কয়টি পিন করা অ্যাপ দেখাবে তা নির্ধারণ করুন, সব দেখতে 0 রাখুন।",
+  "startMenuPrioritizeFrequent": "সবচেয়ে বেশি ব্যবহৃত অ্যাপ প্রথমে দেখান",
+  "startMenuPrioritizeFrequentHint": "স্টার্ট তালিকা ও অনুসন্ধানে সবচেয়ে ঘন ঘন চালু করা অ্যাপগুলো সবার আগে দেখায়।"
 }

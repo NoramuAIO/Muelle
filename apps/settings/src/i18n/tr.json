@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "Sabitlenenler için kaydırılabilir satır",
   "startMenuPinnedScrollHint": "Sabitlenenleri 1 satır (~7 uygulama) yüksekliğinde tutar ve taşanları fare tekerleğiyle aşağı kaydırır.",
   "startMenuPinnedMax": "En fazla sabitlenen uygulama (0 = tümü)",
-  "startMenuPinnedMaxHint": "Başlat'ta gösterilecek en fazla sabitlenmiş uygulama sayısını seçin (tümü için 0)."
+  "startMenuPinnedMaxHint": "Başlat'ta gösterilecek en fazla sabitlenmiş uygulama sayısını seçin (tümü için 0).",
+  "startMenuPrioritizeFrequent": "En çok kullanılanları başta göster",
+  "startMenuPrioritizeFrequentHint": "Başlat aramalarında ve listelerinde sık açtığınız uygulamaları öne çıkarır."
 }

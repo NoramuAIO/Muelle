@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "紧凑型可滚动已固定行",
   "startMenuPinnedScrollHint": "固定显示单行（约 7 个应用），可使用鼠标滚轮上下滚动查看更多。",
   "startMenuPinnedMax": "最多显示已固定应用数（0 = 全部）",
-  "startMenuPinnedMaxHint": "限制开始菜单中显示的应用数量，设为 0 则显示全部。"
+  "startMenuPinnedMaxHint": "限制开始菜单中显示的应用数量，设为 0 则显示全部。",
+  "startMenuPrioritizeFrequent": "优先显示最常用的应用",
+  "startMenuPrioritizeFrequentHint": "在开始菜单列表和搜索结果中优先置顶显示最常打开的应用。"
 }

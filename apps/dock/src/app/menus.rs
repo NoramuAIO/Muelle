@@ -37,7 +37,13 @@ pub(super) fn run_outside(outside: Outside) {
         }
     };
     match outside {
-        Outside::Open(id) => submit(ShellAction::Open { id }),
+        Outside::Open(id) => {
+            with_app("registrar uso", |app| {
+                app.record_app_launch(&id);
+                Ok(())
+            });
+            submit(ShellAction::Open { id });
+        }
         Outside::OpenWeatherSettings => submit(ShellAction::WeatherSettings),
         Outside::OpenStart => {
             let mut custom = false;
@@ -69,7 +75,13 @@ pub(super) fn run_outside(outside: Outside) {
         }),
         Outside::EmptyBin => submit(ShellAction::EmptyBin),
         Outside::QuitDock => request_quit(),
-        Outside::OpenAsAdmin(id) => submit(ShellAction::OpenAsAdmin { id }),
+        Outside::OpenAsAdmin(id) => {
+            with_app("registrar uso", |app| {
+                app.record_app_launch(&id);
+                Ok(())
+            });
+            submit(ShellAction::OpenAsAdmin { id });
+        }
         Outside::ShowDesktop => launcher::show_desktop(),
         Outside::ToggleNotificationCenter { screen, bar } => {
             with_app("centro de notificaciones", |app| {
@@ -179,6 +191,7 @@ pub(super) fn run_outside(outside: Outside) {
             match chosen {
                 Some(ACT_OPEN) => {
                     with_app("cerrar inicio", |app| {
+                        app.record_app_launch(&app_id);
                         app.start_menu = None;
                         app.hide_if_unused()
                     });
@@ -186,6 +199,7 @@ pub(super) fn run_outside(outside: Outside) {
                 }
                 Some(ACT_ADMIN) => {
                     with_app("cerrar inicio", |app| {
+                        app.record_app_launch(&app_id);
                         app.start_menu = None;
                         app.hide_if_unused()
                     });

@@ -860,6 +860,7 @@ pub(crate) struct App {
     start_icons: HashMap<String, Arc<muelle_shell::icons::IconImage>>,
     start_icons_loading: std::collections::HashSet<String>,
     desktop_pin_aliases: HashMap<String, Option<String>>,
+    app_usage: muelle_config::AppUsageStore,
     control_center: Option<crate::control_center::ControlCenter>,
     accessory_widget: Option<crate::accessory_widget::AccessoryWidget>,
     alt_tab: Option<crate::alt_tab::AltTabSwitcher>,

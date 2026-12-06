@@ -211,7 +211,7 @@ impl App {
         muelle_shell::icons::window_icon(hwnd, 32).map(Arc::new)
     }
 
-    fn canonical_desktop_alias(&mut self, id: &str) -> Option<String> {
+    pub(super) fn canonical_desktop_alias(&mut self, id: &str) -> Option<String> {
         if let Some(cached) = self.desktop_pin_aliases.get(id) {
             return cached.clone();
         }

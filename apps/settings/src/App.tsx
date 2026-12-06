@@ -917,6 +917,19 @@ export function App() {
                     onChange={(startMenuShowSearch) => update({ startMenuShowSearch })}
                   />
                 </SubRow>
+                <SubRow
+                  label={t.startMenuPrioritizeFrequent}
+                  hint={t.startMenuPrioritizeFrequentHint}
+                  open={config.startMenuCustom ?? true}
+                >
+                  <Toggle
+                    label={t.startMenuPrioritizeFrequent}
+                    checked={config.startMenuPrioritizeFrequent ?? true}
+                    onChange={(startMenuPrioritizeFrequent) =>
+                      update({ startMenuPrioritizeFrequent })
+                    }
+                  />
+                </SubRow>
                 <SubRow label={t.startMenuShowPinned} hint={t.startMenuShowPinnedHint} open={config.startMenuCustom ?? true}>
                   <Toggle
                     label={t.startMenuShowPinned}

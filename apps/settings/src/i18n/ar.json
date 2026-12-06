@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "صف مثبّت مضغوط قابل للتمرير",
   "startMenuPinnedScrollHint": "يعرض صفًا واحدًا (~7 تطبيقات) مع التمرير الرأسي بعجلة الفأرة.",
   "startMenuPinnedMax": "أقصى عدد للتطبيقات المثبتة (0 = الكل)",
-  "startMenuPinnedMaxHint": "تحديد عدد التطبيقات المثبتة في قائمة ابدأ، أو اتركه 0 لعرض الكل."
+  "startMenuPinnedMaxHint": "تحديد عدد التطبيقات المثبتة في قائمة ابدأ، أو اتركه 0 لعرض الكل.",
+  "startMenuPrioritizeFrequent": "إظهار التطبيقات الأكثر استخدامًا أولًا",
+  "startMenuPrioritizeFrequentHint": "يعرض التطبيقات التي تفتحها بشكل متكرر في مقدمة قائمة ابدأ ونتائج البحث."
 }

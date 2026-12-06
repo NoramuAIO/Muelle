@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "Scrollable compact Pinned row",
   "startMenuPinnedScrollHint": "Shows one compact row (~7 apps) and scrolls vertically with the mouse wheel.",
   "startMenuPinnedMax": "Maximum pinned apps (0 = all)",
-  "startMenuPinnedMaxHint": "Limit how many pinned apps appear in Start, or leave at 0 to show all."
+  "startMenuPinnedMaxHint": "Limit how many pinned apps appear in Start, or leave at 0 to show all.",
+  "startMenuPrioritizeFrequent": "Prioritize most used apps first",
+  "startMenuPrioritizeFrequentHint": "Shows your most frequently launched apps first in Start listings and search results."
 }

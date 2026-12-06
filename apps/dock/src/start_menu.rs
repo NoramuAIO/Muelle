@@ -15,7 +15,7 @@ use anyhow::Result;
 use muelle_config::{Config, CustomStartCategory, StartMenuLayout as ConfigLayout, StartMenuSize};
 use muelle_core::frame::DockEdge;
 use muelle_shell::{
-    apps::{self, AppCategory, AppEntry, PowerAction, current_user_name, filter_apps},
+    apps::{self, AppCategory, AppEntry, PowerAction, current_user_name, filter_and_rank_apps},
     icons::IconImage,
     names::display_name,
     system::accent_color,
@@ -103,6 +103,7 @@ pub struct StartMenuConfig {
     pub columns: usize,
     pub category_widget_width_px: f32,
     pub category_widget_columns: usize,
+    pub prioritize_frequent: bool,
 }
 
 impl Default for StartMenuConfig {
@@ -124,6 +125,7 @@ impl Default for StartMenuConfig {
             columns: 0,
             category_widget_width_px: 520.0,
             category_widget_columns: 4,
+            prioritize_frequent: true,
         }
     }
 }
@@ -141,6 +143,7 @@ impl From<&Config> for StartMenuConfig {
             category_show_all: config.start_menu_category_show_all,
             category_limit: config.start_menu_category_limit.max(3) as usize,
             custom_categories: config.start_menu_custom_categories.clone(),
+            prioritize_frequent: config.start_menu_prioritize_frequent,
             ..Self::default()
         }
     }
@@ -166,6 +169,8 @@ impl StartMenuConfig {
         cfg.columns = detailed.columns;
         cfg.category_widget_width_px = detailed.category_widget_width_px;
         cfg.category_widget_columns = detailed.category_widget_columns;
+        cfg.prioritize_frequent =
+            config.start_menu_prioritize_frequent && detailed.prioritize_frequent;
         cfg
     }
 }
@@ -657,6 +662,8 @@ pub struct StartMenu {
     user_name: String,
     catalog: Vec<AppEntry>,
     icons: HashMap<String, Arc<IconImage>>,
+    usage_scores: HashMap<String, (u64, u64)>,
+    pinned_boost: HashSet<String>,
     loading_icons: HashSet<String>,
     query: String,
     search_focused: bool,
@@ -689,11 +696,19 @@ impl StartMenu {
         pinned_names: HashMap<String, String>,
         catalog: Vec<AppEntry>,
         icons: HashMap<String, Arc<IconImage>>,
+        usage_scores: HashMap<String, (u64, u64)>,
+        pinned_boost: HashSet<String>,
     ) -> Result<Self> {
         let user_name = current_user_name();
         let needs_catalog = catalog.is_empty();
         let pinned_entries = resolve_pinned(&pinned_ids, &catalog, &pinned_names);
-        let filtered: Vec<&AppEntry> = catalog.iter().collect();
+        let filtered = filter_and_rank_apps(
+            &catalog,
+            "",
+            &usage_scores,
+            &pinned_boost,
+            cfg.prioritize_frequent,
+        );
         let layout = StartLayout::compute(
             screen,
             dock_rect,
@@ -737,6 +752,8 @@ impl StartMenu {
             user_name,
             catalog,
             icons,
+            usage_scores,
+            pinned_boost,
             loading_icons: HashSet::new(),
             query: String::new(),
             search_focused,
@@ -796,6 +813,21 @@ impl StartMenu {
         self.rebuild(gfx)
     }
 
+    pub fn set_usage(
+        &mut self,
+        gfx: &Gfx,
+        usage_scores: HashMap<String, (u64, u64)>,
+        pinned_boost: HashSet<String>,
+    ) -> Result<()> {
+        self.usage_scores = usage_scores.clone();
+        self.pinned_boost = pinned_boost.clone();
+        let prioritize = self.cfg.prioritize_frequent;
+        if let Some(widget) = &mut self.category_widget {
+            widget.set_usage(gfx, usage_scores, pinned_boost, prioritize)?;
+        }
+        self.rebuild(gfx)
+    }
+
     pub fn app_entry_at(&self, point: POINT) -> Option<(AppEntry, POINT)> {
         let Some(StartAction::Launch(id)) =
             self.layout
@@ -806,13 +838,14 @@ impl StartMenu {
         let entry = self
             .catalog
             .iter()
-            .find(|app| app.id == id)
+            .find(|app| app.id.eq_ignore_ascii_case(&id))
             .cloned()
             .unwrap_or_else(|| {
                 let name = self
                     .pinned_names
-                    .get(&id)
-                    .cloned()
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(&id))
+                    .map(|(_, v)| v.clone())
                     .unwrap_or_else(|| display_name(&id));
                 AppEntry {
                     id: id.clone(),
@@ -864,7 +897,13 @@ impl StartMenu {
             self.focus_from_widget();
             return Ok(());
         }
-        let refs: Vec<&AppEntry> = self.catalog.iter().collect();
+        let refs = filter_and_rank_apps(
+            &self.catalog,
+            "",
+            &self.usage_scores,
+            &self.pinned_boost,
+            self.cfg.prioritize_frequent,
+        );
         let groups = resolve_category_groups(&refs, &self.cfg, false, strings::text());
         let Some((_, title, apps)) = groups.into_iter().find(|(k, _, _)| k == &key) else {
             return Ok(());
@@ -883,6 +922,9 @@ impl StartMenu {
             self.scale,
             self.look,
             self.icons.clone(),
+            self.usage_scores.clone(),
+            self.pinned_boost.clone(),
+            self.cfg.prioritize_frequent,
             self.cfg.category_widget_width_px,
             self.cfg.category_widget_columns,
             self.cfg.corner_radius_px,
@@ -894,7 +936,13 @@ impl StartMenu {
     pub fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
         let searching = !self.query.trim().is_empty();
         let pinned_entries = resolve_pinned(&self.pinned_ids, &self.catalog, &self.pinned_names);
-        let filtered = filter_apps(&self.catalog, &self.query);
+        let filtered = filter_and_rank_apps(
+            &self.catalog,
+            &self.query,
+            &self.usage_scores,
+            &self.pinned_boost,
+            self.cfg.prioritize_frequent,
+        );
         let next = StartLayout::compute(
             self.screen,
             self.dock_rect,
@@ -2637,5 +2685,19 @@ mod tests {
         );
         assert_eq!(limited_layout.pinned_tiles.len(), 7);
         assert_eq!(limited_layout.pinned_scroll_max, 0.0);
+    }
+
+    #[test]
+    fn start_menu_config_respects_prioritize_frequent_flag() {
+        let mut config = Config::default();
+        let mut detailed = muelle_config::StartDetailedConfig::default();
+        assert!(StartMenuConfig::from_configs(&config, &detailed).prioritize_frequent);
+
+        config.start_menu_prioritize_frequent = false;
+        assert!(!StartMenuConfig::from_configs(&config, &detailed).prioritize_frequent);
+
+        config.start_menu_prioritize_frequent = true;
+        detailed.prioritize_frequent = false;
+        assert!(!StartMenuConfig::from_configs(&config, &detailed).prioritize_frequent);
     }
 }

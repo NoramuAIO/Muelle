@@ -13,12 +13,14 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod detailed;
+pub mod usage;
 pub use detailed::{
     AccessoryWidgetDetailedConfig, AltTabDetailedConfig, CONFIG_SECTION_NAMES,
     CalendarDetailedConfig, ControlCenterDetailedConfig, DetailedConfigs, DockDetailedConfig,
     MenuBarDetailedConfig, StartContextMenuConfig, StartDetailedConfig, WinTabDetailedConfig,
     default_configs_dir, save_section,
 };
+pub use usage::{AppUsageEntry, AppUsageStore, default_usage_path, normalize_usage_key};
 
 pub const CURRENT_VERSION: u32 = 1;
 
@@ -147,6 +149,8 @@ pub struct Config {
     pub start_menu_layout: StartMenuLayout,
     pub start_menu_size: StartMenuSize,
     pub start_menu_show_search: bool,
+    /// Rank frequently used apps first in Start search results and top lists.
+    pub start_menu_prioritize_frequent: bool,
     pub start_menu_show_pinned: bool,
     pub start_menu_show_footer: bool,
     /// Show all apps directly inside category cards rather than capping per category.
@@ -776,6 +780,7 @@ impl Default for Config {
             start_menu_layout: StartMenuLayout::Grid,
             start_menu_size: StartMenuSize::Normal,
             start_menu_show_search: true,
+            start_menu_prioritize_frequent: true,
             start_menu_show_pinned: true,
             start_menu_show_footer: true,
             start_menu_category_show_all: false,

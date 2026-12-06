@@ -351,5 +351,7 @@
   "startMenuPinnedScroll": "Fila compacta desplazable de fijadas",
   "startMenuPinnedScrollHint": "Muestra 1 fila (~7 apps) y permite desplazarse verticalmente con la rueda del ratón.",
   "startMenuPinnedMax": "Máximo de apps fijadas (0 = todas)",
-  "startMenuPinnedMaxHint": "Limita cuántas apps fijadas aparecen en Inicio, o usa 0 para mostrar todas."
+  "startMenuPinnedMaxHint": "Limita cuántas apps fijadas aparecen en Inicio, o usa 0 para mostrar todas.",
+  "startMenuPrioritizeFrequent": "Priorizar las apps más usadas",
+  "startMenuPrioritizeFrequentHint": "Muestra primero las aplicaciones que abres con más frecuencia en Inicio y en búsquedas."
 }

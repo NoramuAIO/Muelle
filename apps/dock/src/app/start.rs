@@ -1,6 +1,9 @@
 //! Dock coordinator integration for Start Menu & native Windows Start overlap protection.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::Result;
 use muelle_config::StartMenuLayout as ConfigLayout;
@@ -49,6 +52,7 @@ impl App {
         let cfg = StartMenuConfig::from_configs(&self.config, &self.detailed.start);
         let catalog = self.start_apps.clone().unwrap_or_default();
         let icons = self.start_icons.clone();
+        let (usage_scores, pinned_boost) = self.start_usage_scores();
         let menu = StartMenu::open(
             &self.gfx,
             screen,
@@ -62,6 +66,8 @@ impl App {
             pinned_names,
             catalog,
             icons,
+            usage_scores,
+            pinned_boost,
         )?;
         self.start_menu = Some(menu);
         // Bring a smart-hidden or auto-hidden Dock into view cleanly under Start.
@@ -116,10 +122,12 @@ impl App {
         }
         let pins = self.start_pinned_ids();
         let names = self.start_pinned_names(&pins);
+        let (usage_scores, pinned_boost) = self.start_usage_scores();
         if let Some(menu) = &mut self.start_menu {
             let cfg = StartMenuConfig::from_configs(&self.config, &self.detailed.start);
             menu.cfg = cfg;
             menu.look = appearance::start_menu();
+            menu.set_usage(&self.gfx, usage_scores, pinned_boost)?;
             menu.set_pinned_ids(&self.gfx, pins, names)?;
         }
         Ok(())
@@ -225,7 +233,10 @@ impl App {
                     .as_ref()
                     .and_then(|menu| menu.app_entry_at(point))
                 {
-                    let is_pinned_start = self.start_pinned_ids().iter().any(|p| p == &entry.id);
+                    let is_pinned_start = self
+                        .start_pinned_ids()
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(&entry.id));
                     let is_pinned_dock = self.roster.is_pinned(&entry.id)
                         || muelle_shell::pins::canonical_desktop_id(&entry.id)
                             .is_some_and(|c| self.roster.is_pinned(&c));
@@ -413,7 +424,10 @@ impl App {
                     .and_then(|menu| menu.category_widget.as_ref())
                     .and_then(|widget| widget.app_entry_at(point))
                 {
-                    let is_pinned_start = self.start_pinned_ids().iter().any(|p| p == &entry.id);
+                    let is_pinned_start = self
+                        .start_pinned_ids()
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(&entry.id));
                     let is_pinned_dock = self.roster.is_pinned(&entry.id)
                         || muelle_shell::pins::canonical_desktop_id(&entry.id)
                             .is_some_and(|c| self.roster.is_pinned(&c));
@@ -515,9 +529,62 @@ impl App {
             .collect()
     }
 
+    pub(super) fn record_app_launch(&mut self, id: &str) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let alias = self.canonical_desktop_alias(trimmed);
+        self.app_usage.record_launch(trimmed, alias.as_deref());
+        let mut copy = self.app_usage.clone();
+        std::thread::Builder::new()
+            .name("muelle-app-usage".into())
+            .spawn(move || {
+                let _ = copy.save(&muelle_config::default_usage_path());
+            })
+            .ok();
+    }
+
+    pub(super) fn start_usage_scores(&self) -> (HashMap<String, (u64, u64)>, HashSet<String>) {
+        let mut scores = self.app_usage.score_map();
+        let mut pinned_boost: HashSet<String> = self
+            .start_pinned_ids()
+            .into_iter()
+            .chain(self.roster.pinned_apps().iter().map(|s| (*s).to_owned()))
+            .map(|id| muelle_config::normalize_usage_key(&id))
+            .filter(|id| !id.is_empty())
+            .collect();
+        for (start_id, alias) in &self.desktop_pin_aliases {
+            let Some(canon) = alias.as_deref() else {
+                continue;
+            };
+            let start_key = muelle_config::normalize_usage_key(start_id);
+            let canon_key = muelle_config::normalize_usage_key(canon);
+            if pinned_boost.contains(&canon_key) {
+                pinned_boost.insert(start_key.clone());
+            } else if pinned_boost.contains(&start_key) {
+                pinned_boost.insert(canon_key.clone());
+            }
+            let best = match (
+                scores.get(&start_key).copied(),
+                scores.get(&canon_key).copied(),
+            ) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(score) = best {
+                scores.insert(start_key, score);
+                scores.insert(canon_key, score);
+            }
+        }
+        (scores, pinned_boost)
+    }
+
     pub(super) fn toggle_start_pin(&mut self, id: &str) -> Result<()> {
         let mut pins = self.start_pinned_ids();
-        if let Some(pos) = pins.iter().position(|p| p == id) {
+        if let Some(pos) = pins.iter().position(|p| p.eq_ignore_ascii_case(id)) {
             pins.remove(pos);
         } else {
             pins.push(id.to_owned());
@@ -525,7 +592,9 @@ impl App {
         self.config.start_menu_pinned = Some(pins.clone());
         self.detailed.start.pinned_apps = Some(pins.clone());
         let names = self.start_pinned_names(&pins);
+        let (usage_scores, pinned_boost) = self.start_usage_scores();
         if let Some(menu) = &mut self.start_menu {
+            menu.set_usage(&self.gfx, usage_scores, pinned_boost)?;
             menu.set_pinned_ids(&self.gfx, pins, names)?;
         }
         super::preferences::save_settings(&self.roster, &self.config);

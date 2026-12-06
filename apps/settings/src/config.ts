@@ -105,6 +105,7 @@ export interface StartDetailedConfig {
   categoryWidgetColumns: number;
   showSearch: boolean;
   showFooter: boolean;
+  prioritizeFrequent: boolean;
   contextMenu: StartContextMenuConfig;
 }
 export interface ControlCenterDetailedConfig {
@@ -248,6 +249,7 @@ export interface Config {
   startMenuLayout?: StartMenuLayout;
   startMenuSize?: StartMenuSize;
   startMenuShowSearch?: boolean;
+  startMenuPrioritizeFrequent?: boolean;
   startMenuShowPinned?: boolean;
   startMenuPinnedScroll?: boolean;
   startMenuPinnedMax?: number;

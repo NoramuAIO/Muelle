@@ -314,6 +314,7 @@ pub fn run() -> Result<()> {
             start_icons: std::collections::HashMap::new(),
             start_icons_loading: std::collections::HashSet::new(),
             desktop_pin_aliases: HashMap::new(),
+            app_usage: muelle_config::AppUsageStore::load(&muelle_config::default_usage_path()),
             control_center: None,
             accessory_widget: None,
             alt_tab: None,

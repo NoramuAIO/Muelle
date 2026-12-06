@@ -30,6 +30,10 @@ copia la sección de la versión que se publica a la release de GitHub.
   keyboard foreground activation and icon resolution, Wi-Fi/Bluetooth hardware
   tile availability detection, and native pointer/text cursors (`IDC_HAND` /
   `IDC_IBEAM`) across all Muelle surfaces.
+- Added persistent launch-frequency ranking (`startMenuPrioritizeFrequent` /
+  `app-usage.json`) in Start search & app listings, and fixed KnownFolder GUID
+  (`{GUID}\...`) and `shell:AppsFolder` resolution for launching apps, Run as
+  administrator, and creating valid desktop shortcuts (`.lnk`/`.url`/PIDL).
 
 ### Español
 
@@ -53,6 +57,11 @@ copia la sección de la versión que se publica a la release de GitHub.
   activación por teclado e iconos en Alt+Tab/Win+Tab, detección de hardware
   Wi-Fi/Bluetooth en Centro de Control y cursores nativos (`IDC_HAND`/`IDC_IBEAM`)
   en todas las superficies.
+- Añadida la priorización persistente de aplicaciones más usadas
+  (`startMenuPrioritizeFrequent` / `app-usage.json`) en la búsqueda y listas de
+  Inicio, y corregida la resolución de rutas KnownFolder (`{GUID}\...`) y
+  `shell:AppsFolder` al abrir, ejecutar como administrador y crear accesos
+  directos en el escritorio.
 
 ## [0.1.31]
 

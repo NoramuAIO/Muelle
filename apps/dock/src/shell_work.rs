@@ -106,12 +106,49 @@ impl Action {
                     let _ = AllowSetForegroundWindow(child.id());
                 }
             }
-            // Through its shortcut when it has one with arguments (issue #8).
+            // Through its shortcut when it has one with arguments (issue #8), expanding
+            // any KnownFolder/AppsFolder aliases cleanly so all Start apps open reliably.
             Self::Open { id } => {
-                launcher::open(&muelle_shell::pins::launch_target(&id).unwrap_or(id))?
+                let target = muelle_shell::pins::launch_target(&id)
+                    .or_else(|| {
+                        id.starts_with('{')
+                            .then(|| muelle_shell::pins::expand_known_folder_path(&id))
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| {
+                        if id.starts_with('{') {
+                            format!("shell:AppsFolder\\{id}")
+                        } else {
+                            id
+                        }
+                    });
+                if let Err(err) = launcher::open(&target) {
+                    if let Some((exe, args)) = muelle_shell::pins::apps_folder_target(&target) {
+                        if launcher::open_with_args(&exe, args.as_deref()).is_err() {
+                            launcher::open_with_args("explorer.exe", Some(&target))?;
+                        }
+                    } else if target
+                        .to_ascii_lowercase()
+                        .starts_with("shell:appsfolder\\")
+                    {
+                        launcher::open_with_args("explorer.exe", Some(&target))?;
+                    } else {
+                        return Err(err.into());
+                    }
+                }
             }
             Self::OpenAsAdmin { id } => {
-                launcher::open_as_admin(&muelle_shell::pins::launch_target(&id).unwrap_or(id))?;
+                if let Some(link) = muelle_shell::pins::launch_target(&id) {
+                    launcher::open_as_admin(&link)?;
+                } else if let Some((exe, args)) = muelle_shell::pins::apps_folder_target(&id) {
+                    launcher::open_as_admin_with(&exe, args.as_deref())?;
+                } else if id.starts_with('{')
+                    && let Some(expanded) = muelle_shell::pins::expand_known_folder_path(&id)
+                {
+                    launcher::open_as_admin(&expanded)?;
+                } else {
+                    launcher::open_as_admin(&id)?;
+                }
             }
             Self::Reveal { path } => launcher::reveal(&path)?,
             Self::OpenWith { app, files } => launcher::open_with(&app, &files)?,

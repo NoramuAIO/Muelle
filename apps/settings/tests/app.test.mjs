@@ -96,6 +96,7 @@ const baseDetailed = {
     categoryWidgetColumns: 4,
     showSearch: true,
     showFooter: true,
+    prioritizeFrequent: true,
     contextMenu: {
       open: true,
       runAsAdmin: true,
@@ -1827,5 +1828,19 @@ test("start pinned scroll and max pinned count controls save cleanly and fold wh
     );
     assert.ok(maxRow);
     assert.equal(maxRow.props.open, false);
+  } finally { unmount(); }
+});
+
+test("start frequent-apps prioritization toggle saves cleanly", async () => {
+  const view = fixture("dock", {
+    startMenuCustom: true,
+    startMenuPrioritizeFrequent: true,
+  });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.startMenuPrioritizeFrequent, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuPrioritizeFrequent: false });
   } finally { unmount(); }
 });

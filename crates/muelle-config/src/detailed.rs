@@ -223,6 +223,7 @@ pub struct StartDetailedConfig {
     pub category_widget_width_px: f32,
     pub category_widget_columns: usize,
     pub show_search: bool,
+    pub prioritize_frequent: bool,
     pub show_footer: bool,
     pub context_menu: StartContextMenuConfig,
 }
@@ -244,6 +245,7 @@ impl Default for StartDetailedConfig {
             category_widget_width_px: 520.0,
             category_widget_columns: 4,
             show_search: true,
+            prioritize_frequent: true,
             show_footer: true,
             context_menu: StartContextMenuConfig::default(),
         }
@@ -597,6 +599,7 @@ impl DetailedConfigs {
             .custom_categories
             .clone_from(&config.start_menu_custom_categories);
         self.start.show_search = config.start_menu_show_search;
+        self.start.prioritize_frequent = config.start_menu_prioritize_frequent;
         self.start.show_footer = config.start_menu_show_footer;
         self.start.context_menu = config.start_menu_context_menu;
 
@@ -706,6 +709,10 @@ impl DetailedConfigs {
         }
         if self.start.show_search != previous.start.show_search {
             config.start_menu_show_search = self.start.show_search;
+            changed = true;
+        }
+        if self.start.prioritize_frequent != previous.start.prioritize_frequent {
+            config.start_menu_prioritize_frequent = self.start.prioritize_frequent;
             changed = true;
         }
         if self.start.show_footer != previous.start.show_footer {
