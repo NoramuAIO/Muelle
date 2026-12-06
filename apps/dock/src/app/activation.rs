@@ -750,9 +750,16 @@ impl App {
     }
 
     pub(super) fn read_windows(&mut self) -> bool {
-        self.windows = self
+        let mut windows = self
             .tracker
             .list_with_workspaces(self.config.show_other_workspaces);
+        if self.config.dock_hide_system_hosts {
+            windows.retain(|window| {
+                !tracker::is_dock_ignored_app(&window.app_id)
+                    || self.roster.pinned().iter().any(|pin| pin == &window.app_id)
+            });
+        }
+        self.windows = windows;
         let changed = muelle_shell::browser_profiles::take_changed();
         for id in &changed {
             self.icons.invalidate(id);

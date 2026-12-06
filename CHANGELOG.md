@@ -80,6 +80,15 @@ copia la sección de la versión que se publica a la release de GitHub.
   toast strings, UTF-8 safe prefix guards on notification/shell strings, and
   smooth DWM-synced Menu Bar slide/fade reveal and hide animations over a clipped
   Composition stage.
+- Added interactive toast `<action>` buttons (e.g., Clock Timer/Alarm
+  `Dismiss` / `Snooze`) in Muelle's custom toast banners and Notification
+  Center backed by UI Automation invocation, suppressed duplicate native
+  `ToastCenter` banners cleanly while keeping alarm notifications synced with
+  live `wpndatabase.db` state, and added `dockHideSystemHosts` (enabled by
+  default) to filter temporary Windows installers (`msiexec.exe`, package
+  cache/temp setups) and system UI/overlay hosts (`PickerHost.exe`,
+  `ScreenClippingHost.exe`, `CredentialUIBroker.exe`, etc.) out of the Dock
+  unless explicitly pinned.
 
 ### Español
 
@@ -154,6 +163,14 @@ copia la sección de la versión que se publica a la release de GitHub.
   `ms-resource:` en notificaciones, validación segura de prefijos UTF-8 en texto
   multibyte/emoji, y la animación fluida sincronizada con DWM para mostrar y
   ocultar la barra superior.
+- Añadidos botones interactivos `<action>` en los avisos emergentes de Muelle y
+  en el Centro de Notificaciones (como `Descartar` / `Posponer` de Reloj y
+  alarmas) conectados por UI Automation al sistema, supresión automática del
+  banner nativo duplicado de Windows manteniendo las alarmas sincronizadas con
+  `wpndatabase.db`, y el ajuste `dockHideSystemHosts` (activado por defecto)
+  para ocultar instaladores temporales (`msiexec.exe`) y hosts de interfaz del
+  sistema (`PickerHost.exe`, `ScreenClippingHost.exe`, etc.) del Dock salvo que
+  estén fijados.
 
 ## [0.1.31]
 

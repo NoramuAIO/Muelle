@@ -1,6 +1,7 @@
 use muelle_shell::notifications::{
-    NotificationItem, NotificationState, app_label_from_primary_id, filetime_to_unix_secs,
-    filter_visible, parse_toast_payload, read_from_db_path, resolve_ms_resource,
+    NotificationItem, NotificationState, ToastActionButton, app_label_from_primary_id,
+    filetime_to_unix_secs, filter_visible, merge_live_and_history, parse_toast_payload,
+    read_from_db_path, record_non_alarm_history_at, resolve_ms_resource,
 };
 
 #[test]
@@ -58,6 +59,8 @@ fn notification_state_filters_dismissed_and_cleared_without_hiding_newer_items()
             body: String::new(),
             arrival_unix: 250,
             image_path: None,
+            scenario: None,
+            actions: Vec::new(),
         },
         NotificationItem {
             id: 20,
@@ -67,6 +70,8 @@ fn notification_state_filters_dismissed_and_cleared_without_hiding_newer_items()
             body: String::new(),
             arrival_unix: 199,
             image_path: None,
+            scenario: None,
+            actions: Vec::new(),
         },
         NotificationItem {
             id: 21,
@@ -76,6 +81,8 @@ fn notification_state_filters_dismissed_and_cleared_without_hiding_newer_items()
             body: "Fresh toast".into(),
             arrival_unix: 201,
             image_path: None,
+            scenario: None,
+            actions: Vec::new(),
         },
     ];
     let visible = filter_visible(&items, &loaded);
@@ -162,4 +169,73 @@ fn resolves_and_humanizes_ms_resource_uris_without_touching_plain_text() {
         resolve_ms_resource("ms-resource:///Resources/Alarm_Snooze", None),
         "Alarm Snooze"
     );
+}
+
+#[test]
+fn parses_alarm_scenario_looping_audio_and_action_buttons_and_skips_caching_alarms() {
+    let xml = r#"<toast scenario="alarm" launch="action=open">
+ <visual>
+  <binding template="ToastGeneric">
+   <text>ms-resource:TimerDoneText</text>
+   <text>Zamanlayıcı (2)</text>
+   <text>23:48</text>
+  </binding>
+ </visual>
+ <audio loop="true" src="ms-winsoundevent:Notification.Looping.Alarm9"/>
+ <actions>
+  <action content="ms-resource:Dismiss" activationType="background" arguments="?type=timer&amp;id=2&amp;action=dismiss"/>
+  <action content="Ertele" activationType="background" arguments="?type=alarm&amp;id=2&amp;action=snooze"/>
+ </actions>
+</toast>"#;
+    let Some(parsed) = parse_toast_payload(xml.as_bytes()) else {
+        panic!("expected clock alarm XML to parse");
+    };
+    assert_eq!(parsed.scenario.as_deref(), Some("alarm"));
+    assert_eq!(parsed.actions.len(), 2);
+    assert_eq!(
+        parsed.actions[0],
+        ToastActionButton {
+            content: "ms-resource:Dismiss".into(),
+            arguments: "?type=timer&id=2&action=dismiss".into(),
+            activation_type: "background".into(),
+        }
+    );
+    assert_eq!(parsed.actions[1].content, "Ertele");
+
+    let alarm_item = NotificationItem {
+        id: 100,
+        app_id: "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App".into(),
+        app_name: "Saat".into(),
+        title: "Süre doldu".into(),
+        body: "Zamanlayıcı (2)\n23:48".into(),
+        arrival_unix: 1000,
+        image_path: None,
+        scenario: parsed.scenario.clone(),
+        actions: parsed.actions.clone(),
+    };
+    assert!(alarm_item.is_alarm_like());
+
+    let normal_item = NotificationItem {
+        id: 101,
+        app_id: "WhatsApp".into(),
+        app_name: "WhatsApp".into(),
+        title: "Merhaba".into(),
+        body: "Test mesajı".into(),
+        arrival_unix: 1005,
+        image_path: None,
+        scenario: None,
+        actions: Vec::new(),
+    };
+    assert!(!normal_item.is_alarm_like());
+
+    let dir = std::env::temp_dir().join(format!("muelle-notif-hist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let hist_path = dir.join("history.json");
+    assert!(record_non_alarm_history_at(&hist_path, &[alarm_item, normal_item]).is_ok());
+
+    // Simulate Clock alarm removed from live wpndatabase.db: history keeps normal item only!
+    let merged = merge_live_and_history(Vec::new(), &hist_path);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].id, 101);
+    let _ = std::fs::remove_dir_all(&dir);
 }

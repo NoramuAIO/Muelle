@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "Widgets",
   "dockSyncTaskbarPins": "Synchroniser avec la barre des tâches Windows",
   "dockSyncTaskbarPinsHint": "Reproduit automatiquement les épingles Windows. Désactivez pour garder les icônes du Dock indépendantes.",
+  "dockHideSystemHosts": "Masquer les installeurs et hôtes d'IU Windows",
+  "dockHideSystemHostsHint": "Masque du Dock les programmes d'installation temporaires Windows (msiexec) et hôtes d'interface système (PickerHost, ScreenClippingHost, etc.) sauf s'ils sont épinglés.",
   "notificationsCustomToasts": "Bannières de notification Muelle",
   "notificationsCustomToastsHint": "Affiche les bannières givrées de Muelle à la réception des notifications (désactivez pour garder Windows classique).",
   "startMenuDirectUninstall": "Tenter la désinstallation directe sans ouvrir les Paramètres",

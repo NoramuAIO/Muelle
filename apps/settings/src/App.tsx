@@ -884,6 +884,13 @@ export function App() {
                     onChange={(dockSyncTaskbarPins) => update({ dockSyncTaskbarPins })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="recents" />} label={t.dockHideSystemHosts} hint={t.dockHideSystemHostsHint}>
+                  <Toggle
+                    label={t.dockHideSystemHosts}
+                    checked={config.dockHideSystemHosts ?? true}
+                    onChange={(dockHideSystemHosts) => update({ dockHideSystemHosts })}
+                  />
+                </Row>
               </Card>
               <div id="weather-settings">
                 <WeatherSettings config={config} texts={t} onChange={update} />

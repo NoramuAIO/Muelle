@@ -148,6 +148,7 @@ pub enum CenterAction {
     ClearAll,
     OpenSettings,
     DismissItem(i64),
+    InvokeAction(i64, usize),
     DismissEmpty,
     JumpToday,
     PrevMonth,
@@ -175,6 +176,7 @@ pub struct CenterLayout {
     pub scroll_max: f32,
     hits: Vec<HitZone>,
     notif_items: Vec<(usize, RECT)>,
+    notif_actions: Vec<(usize, usize, RECT)>,
     focus_bar: Option<RECT>,
     calendar_top: f32,
 }
@@ -190,6 +192,29 @@ impl CenterLayout {
         dnd: bool,
         timer_running_or_paused: bool,
     ) -> Self {
+        let counts = vec![0usize; item_count];
+        Self::compute_for_actions(
+            screen,
+            bar_bounds,
+            scale,
+            cfg,
+            &counts,
+            dnd,
+            timer_running_or_paused,
+        )
+    }
+
+    #[must_use]
+    pub fn compute_for_actions(
+        screen: RECT,
+        bar_bounds: RECT,
+        scale: f32,
+        cfg: &CenterConfig,
+        action_counts: &[usize],
+        dnd: bool,
+        timer_running_or_paused: bool,
+    ) -> Self {
+        let item_count = action_counts.len();
         let px = |v: f32| (v * scale).round();
         let pxi = |v: f32| px(v) as i32;
         let width_px = (cfg.width_px * scale)
@@ -202,6 +227,7 @@ impl CenterLayout {
 
         let mut hits = Vec::new();
         let mut notif_items = Vec::new();
+        let mut notif_actions = Vec::new();
         let mut cursor_y = 0.0f32;
 
         let mut list_viewport = None;
@@ -237,8 +263,13 @@ impl CenterLayout {
                 empty_h
             } else {
                 let item_h = px(ITEM_HEIGHT);
+                let extra_h = px(34.0);
                 let item_gap = px(ITEM_GAP);
-                item_count as f32 * item_h + item_count.saturating_sub(1) as f32 * item_gap
+                let sum_items: f32 = action_counts
+                    .iter()
+                    .map(|&n| if n > 0 { item_h + extra_h } else { item_h })
+                    .sum();
+                sum_items + item_count.saturating_sub(1) as f32 * item_gap
             };
             let avail_for_list = (max_notif_h - header_h - dnd_h - footer_h - px(10.0))
                 .min(px(MAX_LIST_HEIGHT))
@@ -272,11 +303,14 @@ impl CenterLayout {
             list_viewport = Some(rect_f(0.0, list_top, width_px, viewport_h));
             if item_count > 0 {
                 let item_h = px(ITEM_HEIGHT);
+                let extra_h = px(34.0);
                 let item_gap = px(ITEM_GAP);
                 let close_side = px(22.0);
-                for index in 0..item_count {
-                    let iy = index as f32 * (item_h + item_gap);
-                    notif_items.push((index, rect_f(pad, iy, width_px - 2.0 * pad, item_h)));
+                let mut iy = 0.0f32;
+                for (index, &n_actions) in action_counts.iter().enumerate() {
+                    let act_n = n_actions.min(3);
+                    let card_h = if act_n > 0 { item_h + extra_h } else { item_h };
+                    notif_items.push((index, rect_f(pad, iy, width_px - 2.0 * pad, card_h)));
                     let cx = width_px - pad - px(8.0) - close_side;
                     let cy = iy + px(8.0);
                     hits.push(HitZone {
@@ -284,6 +318,26 @@ impl CenterLayout {
                         action: CenterAction::DismissItem(index as i64),
                         scrollable: true,
                     });
+                    if act_n > 0 {
+                        let inner_x = pad + px(12.0);
+                        let inner_w = (width_px - 2.0 * pad - px(24.0)).max(60.0);
+                        let gap = px(6.0);
+                        let btn_w =
+                            ((inner_w - gap * (act_n as f32 - 1.0)) / act_n as f32).max(32.0);
+                        let btn_h = px(26.0);
+                        let btn_y = iy + card_h - px(10.0) - btn_h;
+                        for act_idx in 0..act_n {
+                            let bx = inner_x + act_idx as f32 * (btn_w + gap);
+                            let rect = rect_f(bx, btn_y, btn_w, btn_h);
+                            notif_actions.push((index, act_idx, rect));
+                            hits.push(HitZone {
+                                rect,
+                                action: CenterAction::InvokeAction(index as i64, act_idx),
+                                scrollable: true,
+                            });
+                        }
+                    }
+                    iy += card_h + item_gap;
                 }
             }
 
@@ -408,6 +462,7 @@ impl CenterLayout {
             scroll_max,
             hits,
             notif_items,
+            notif_actions,
             focus_bar,
             calendar_top,
         }
@@ -435,11 +490,20 @@ impl CenterLayout {
                     right: zone.rect.right,
                     bottom: vp.top + zone.rect.bottom - scroll_offset.round() as i32,
                 };
-                if contains(shifted, point)
-                    && let CenterAction::DismissItem(index) = zone.action
-                    && let Some(item) = items.get(index as usize)
-                {
-                    return Some(CenterAction::DismissItem(item.id));
+                if contains(shifted, point) {
+                    match zone.action {
+                        CenterAction::DismissItem(index) => {
+                            if let Some(item) = items.get(index as usize) {
+                                return Some(CenterAction::DismissItem(item.id));
+                            }
+                        }
+                        CenterAction::InvokeAction(index, action_idx) => {
+                            if let Some(item) = items.get(index as usize) {
+                                return Some(CenterAction::InvokeAction(item.id, action_idx));
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             } else if contains(zone.rect, point) {
                 return Some(zone.action);
@@ -577,6 +641,15 @@ impl NotificationCenter {
             .unwrap_or(0)
     }
 
+    #[must_use]
+    pub fn find_item(&self, id: i64) -> Option<NotificationItem> {
+        self.raw_items.iter().find(|item| item.id == id).cloned()
+    }
+
+    pub fn reload_async(&self) {
+        spawn_notifications_reader(self.hwnd);
+    }
+
     pub fn rebuild(
         &mut self,
         gfx: &Gfx,
@@ -585,12 +658,13 @@ impl NotificationCenter {
     ) -> Result<()> {
         let visible = self.visible_items(state);
         let running = matches!(timer.state(), FocusState::Running | FocusState::Paused);
-        let next_layout = CenterLayout::compute(
+        let action_counts: Vec<usize> = visible.iter().map(|i| i.actions.len().min(3)).collect();
+        let next_layout = CenterLayout::compute_for_actions(
             self.screen,
             self.bar_bounds,
             self.scale,
             &self.cfg,
-            visible.len(),
+            &action_counts,
             state.dnd,
             running,
         );
@@ -1041,6 +1115,50 @@ impl NotificationCenter {
                             (x_glyph.width, x_glyph.height),
                             0.65,
                         )?;
+
+                        for (item_idx, action_idx, pill_rect) in &self.layout.notif_actions {
+                            if *item_idx != *idx {
+                                continue;
+                            }
+                            let Some(btn) = item.actions.get(*action_idx) else {
+                                continue;
+                            };
+                            let is_primary = btn.arguments.to_ascii_lowercase().contains("dismiss")
+                                || (item.is_alarm_like()
+                                    && !btn.arguments.to_ascii_lowercase().contains("snooze"));
+                            let fill = if is_primary {
+                                Color {
+                                    A: if theme.light { 38 } else { 52 },
+                                    R: accent[0],
+                                    G: accent[1],
+                                    B: accent[2],
+                                }
+                            } else {
+                                subtle_fill
+                            };
+                            add_rounded_box(c, &scroll_layers, *pill_rect, px(8.0), fill)?;
+                            let pw = (pill_rect.right - pill_rect.left) as f32;
+                            let ph = (pill_rect.bottom - pill_rect.top) as f32;
+                            let lbl = gfx.text_brush_fitted(
+                                &btn.content,
+                                self.scale,
+                                11.0,
+                                true,
+                                ink,
+                                (pw - px(10.0)).max(24.0),
+                            )?;
+                            add_sprite(
+                                c,
+                                &scroll_layers,
+                                &lbl.brush,
+                                (
+                                    pill_rect.left as f32 + (pw - lbl.width).max(0.0) * 0.5,
+                                    pill_rect.top as f32 + (ph - lbl.height).max(0.0) * 0.5,
+                                ),
+                                (lbl.width, lbl.height),
+                                0.95,
+                            )?;
+                        }
                     }
                 }
 
@@ -1761,6 +1879,8 @@ mod tests {
                 body: "Body".into(),
                 arrival_unix: 1000,
                 image_path: None,
+                scenario: None,
+                actions: Vec::new(),
             })
             .collect();
 
@@ -1823,6 +1943,60 @@ mod tests {
         assert_eq!(
             decode_event(0x1_0000_0000_isize - 120),
             DecodedEvent::Scroll(-120)
+        );
+    }
+
+    #[test]
+    fn notification_center_computes_and_hits_action_buttons() {
+        let cfg = CenterConfig::default();
+        let alarm = NotificationItem {
+            id: 77,
+            app_id: "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App".into(),
+            app_name: "Saat".into(),
+            title: "Süre doldu".into(),
+            body: "Zamanlayıcı (2)".into(),
+            arrival_unix: 1000,
+            image_path: None,
+            scenario: Some("alarm".into()),
+            actions: vec![
+                notifications::ToastActionButton {
+                    content: "Kapat".into(),
+                    arguments: "?type=timer&id=2&action=dismiss".into(),
+                    activation_type: "background".into(),
+                },
+                notifications::ToastActionButton {
+                    content: "Ertele".into(),
+                    arguments: "?type=timer&id=2&action=snooze".into(),
+                    activation_type: "background".into(),
+                },
+            ],
+        };
+        let layout = CenterLayout::compute_for_actions(
+            test_screen(),
+            test_bar(),
+            1.0,
+            &cfg,
+            &[alarm.actions.len()],
+            false,
+            false,
+        );
+        let Some(vp) = layout.list_viewport else {
+            panic!("missing scroll viewport");
+        };
+        let Some(act_zone) = layout
+            .hits
+            .iter()
+            .find(|z| matches!(z.action, CenterAction::InvokeAction(0, 0)))
+        else {
+            panic!("missing action hit zone");
+        };
+        let pt = POINT {
+            x: (act_zone.rect.left + act_zone.rect.right) / 2,
+            y: vp.top + (act_zone.rect.top + act_zone.rect.bottom) / 2,
+        };
+        assert_eq!(
+            layout.hit(pt, 0.0, &[alarm]),
+            Some(CenterAction::InvokeAction(77, 0))
         );
     }
 }

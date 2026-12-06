@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "Widgets",
   "dockSyncTaskbarPins": "Sincronizar con anclajes de la barra de tareas",
   "dockSyncTaskbarPinsHint": "Refleja automáticamente los anclajes de Windows en el Dock. Déjalo desactivado para mantener tus pines independientes.",
+  "dockHideSystemHosts": "Ocultar instaladores y hosts de IU de Windows",
+  "dockHideSystemHostsHint": "Oculta en el Dock los instaladores temporales de Windows (msiexec) y hosts de interfaz del sistema (PickerHost, ScreenClippingHost, etc.) salvo que estén anclados.",
   "notificationsCustomToasts": "Banners de notificación de Muelle",
   "notificationsCustomToastsHint": "Muestra avisos flotantes de vidrio de Muelle cuando llegan notificaciones (desactívalo para usar solo Windows clásico).",
   "startMenuDirectUninstall": "Intentar desinstalar directamente sin abrir Configuración",

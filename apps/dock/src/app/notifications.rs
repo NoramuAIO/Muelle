@@ -3,7 +3,10 @@
 use anyhow::Result;
 use chrono::Utc;
 use muelle_core::calendar::FocusState;
-use muelle_shell::{notifications::NotificationState, system::monitor_at};
+use muelle_shell::{
+    notifications::{self, NotificationState},
+    system::monitor_at,
+};
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
@@ -127,22 +130,55 @@ impl App {
                         }
                     }
                     CenterAction::ClearAll => {
+                        if let Some(center) = &self.notif_center {
+                            for item in center.visible_items(&self.notif_state) {
+                                if item.is_alarm_like() {
+                                    notifications::invoke_toast_action_async(item, None);
+                                }
+                            }
+                        }
                         let latest = self
                             .notif_center
                             .as_ref()
                             .map_or(0, NotificationCenter::latest_arrival)
                             .max(Utc::now().timestamp());
                         self.notif_state.clear_all(latest);
+                        notifications::prune_non_alarm_history(&self.notif_state);
                         self.persist_notif_state();
+                        self.toast_overlay = None;
+                        crate::toast_notifications::arm_timer(self.input, false);
                         if let Some(center) = &mut self.notif_center {
                             center.rebuild(&self.gfx, &self.notif_state, &self.focus_timer)?;
                         }
                     }
                     CenterAction::DismissItem(id) => {
-                        self.notif_state.dismiss(id);
-                        self.persist_notif_state();
-                        if let Some(center) = &mut self.notif_center {
-                            center.rebuild(&self.gfx, &self.notif_state, &self.focus_timer)?;
+                        let dismissed_item = self
+                            .notif_center
+                            .as_ref()
+                            .and_then(|center| center.find_item(id));
+                        if let Some(item) = dismissed_item
+                            && item.is_alarm_like()
+                        {
+                            notifications::invoke_toast_action_async(item, None);
+                        }
+                        self.dismiss_notification_locally(id)?;
+                    }
+                    CenterAction::InvokeAction(id, action_idx) => {
+                        let target_item = self
+                            .notif_center
+                            .as_ref()
+                            .and_then(|center| center.find_item(id));
+                        if let Some(item) = target_item
+                            && let Some(btn) = item.actions.get(action_idx).cloned()
+                        {
+                            notifications::invoke_toast_action_async(item, Some(btn.clone()));
+                            let closes_item =
+                                btn.arguments.to_ascii_lowercase().contains("dismiss")
+                                    || btn.arguments.to_ascii_lowercase().contains("snooze")
+                                    || btn.activation_type.eq_ignore_ascii_case("background");
+                            if closes_item {
+                                self.dismiss_notification_locally(id)?;
+                            }
                         }
                     }
                     CenterAction::DismissEmpty => {
@@ -239,6 +275,22 @@ impl App {
             .ok();
     }
 
+    fn dismiss_notification_locally(&mut self, id: i64) -> Result<()> {
+        self.notif_state.dismiss(id);
+        notifications::prune_non_alarm_history(&self.notif_state);
+        self.persist_notif_state();
+        if let Some(overlay) = &mut self.toast_overlay
+            && !overlay.dismiss(&self.gfx, id)?
+        {
+            self.toast_overlay = None;
+            crate::toast_notifications::arm_timer(self.input, false);
+        }
+        if let Some(center) = &mut self.notif_center {
+            center.rebuild(&self.gfx, &self.notif_state, &self.focus_timer)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn sync_toast_watcher(&mut self) {
         if self.config.notifications_custom_toasts {
             if self.toast_watch.is_none() {
@@ -253,11 +305,21 @@ impl App {
     }
 
     pub(super) fn toast_arrived(&mut self, ptr: isize) -> Result<()> {
-        let arrived = crate::toast_notifications::take_arrived(ptr);
+        let update = crate::toast_notifications::take_arrived(ptr);
+        if let Some(overlay) = &mut self.toast_overlay
+            && !overlay.sync_live_ids(&self.gfx, &update.live_ids)?
+        {
+            self.toast_overlay = None;
+            crate::toast_notifications::arm_timer(self.input, false);
+        }
+        if let Some(center) = &self.notif_center {
+            center.reload_async();
+        }
         if !self.config.notifications_custom_toasts || self.notif_state.dnd || self.fullscreen {
             return Ok(());
         }
-        let filtered: Vec<_> = arrived
+        let filtered: Vec<_> = update
+            .fresh
             .into_iter()
             .filter(|i| {
                 i.arrival_unix > self.notif_state.cleared_before
@@ -324,13 +386,32 @@ impl App {
                     .and_then(|o| o.handle_release(point));
                 match action {
                     Some(crate::toast_notifications::ToastAction::DismissToast(id)) => {
-                        self.notif_state.dismiss(id);
-                        self.persist_notif_state();
-                        if let Some(overlay) = &mut self.toast_overlay
-                            && !overlay.dismiss(&self.gfx, id)?
+                        let dismissed_item = self
+                            .toast_overlay
+                            .as_ref()
+                            .and_then(|o| o.item(id))
+                            .cloned();
+                        if let Some(item) = dismissed_item
+                            && item.is_alarm_like()
                         {
-                            self.toast_overlay = None;
-                            crate::toast_notifications::arm_timer(self.input, false);
+                            notifications::invoke_toast_action_async(item, None);
+                        }
+                        self.dismiss_notification_locally(id)?;
+                    }
+                    Some(crate::toast_notifications::ToastAction::InvokeAction(id, btn)) => {
+                        let target_item = self
+                            .toast_overlay
+                            .as_ref()
+                            .and_then(|o| o.item(id))
+                            .cloned();
+                        if let Some(item) = target_item {
+                            notifications::invoke_toast_action_async(item, Some(btn.clone()));
+                        }
+                        let closes_item = btn.arguments.to_ascii_lowercase().contains("dismiss")
+                            || btn.arguments.to_ascii_lowercase().contains("snooze")
+                            || btn.activation_type.eq_ignore_ascii_case("background");
+                        if closes_item {
+                            self.dismiss_notification_locally(id)?;
                         }
                     }
                     Some(crate::toast_notifications::ToastAction::DismissAll) => {

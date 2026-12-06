@@ -1915,6 +1915,7 @@ test("weather city input shows saved city, and dock pin sync, custom toasts, dir
     startMenuHiddenCategories: [],
     startMenuDirectUninstall: false,
     dockSyncTaskbarPins: false,
+    dockHideSystemHosts: true,
   });
   const unmountDock = await dockView.mount();
   try {
@@ -1922,6 +1923,11 @@ test("weather city input shows saved city, and dock pin sync, custom toasts, dir
     dockView.fire(32);
     await settle();
     assert.deepEqual(dockView.calls.at(-1), { dockSyncTaskbarPins: true });
+
+    dockView.change(texts.en.dockHideSystemHosts, false);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockHideSystemHosts: false });
 
     dockView.change(texts.en.startMenuDirectUninstall, true);
     dockView.fire(32);

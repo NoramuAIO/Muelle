@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "Widgets",
   "dockSyncTaskbarPins": "Sincronizar com os ícones fixados no Windows",
   "dockSyncTaskbarPinsHint": "Espelha automaticamente os itens fixados e desafixados da barra de tarefas do Windows. Mantenha desativado para manter o Dock independente.",
+  "dockHideSystemHosts": "Ocultar instaladores e hosts de interface do Windows",
+  "dockHideSystemHostsHint": "Oculta do Dock instaladores temporários do Windows (msiexec) e hosts de interface do sistema (PickerHost, ScreenClippingHost, etc.), exceto se estiverem fixados.",
   "notificationsCustomToasts": "Banners de notificação do Muelle",
   "notificationsCustomToastsHint": "Exibe os cartões translúcidos do Muelle quando chegam alertas (desative para usar apenas notificações clássicas do Windows).",
   "startMenuDirectUninstall": "Tentar desinstalar diretamente sem abrir Configurações",

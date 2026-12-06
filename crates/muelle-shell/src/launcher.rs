@@ -260,6 +260,11 @@ pub fn open_notifications() {
     }
 }
 
+/// Sends `Escape` to close a transiently opened Windows shell flyout.
+pub(crate) fn dismiss_active_popup() {
+    tap(&[VK_ESCAPE]);
+}
+
 /// Windows Search, as the taskbar's search button: Win+S.
 pub fn open_search() {
     tap(&[VK_LWIN, VK_S]);

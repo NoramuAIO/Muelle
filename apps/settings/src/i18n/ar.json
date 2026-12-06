@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "الأدوات",
   "dockSyncTaskbarPins": "مزامنة تثبيتات شريط مهام Windows",
   "dockSyncTaskbarPinsHint": "يعكس التثبيت وإلغاء التثبيت تلقائيًا من شريط مهام Windows. اتركه متوقفًا للحفاظ على استقلالية رموز Dock.",
+  "dockHideSystemHosts": "إخفاء مثبّتات ومضيفي واجهة Windows",
+  "dockHideSystemHostsHint": "يُخفي مثبّتات Windows المؤقتة (msiexec) ومضيفي واجهة النظام (مثل PickerHost وScreenClippingHost) من Dock ما لم تكن مثبّتة.",
   "notificationsCustomToasts": "لافتات إشعارات Muelle",
   "notificationsCustomToastsHint": "يعرض بطاقات إشعارات Muelle الزجاجية عند وصول التنبيهات (أوقفه لاستخدام إشعارات Windows الكلاسيكية فقط).",
   "startMenuDirectUninstall": "محاولة إلغاء التثبيت مباشرة دون فتح الإعدادات",

@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "উইজেট",
   "dockSyncTaskbarPins": "Windows টাস্কবার পিনের সাথে সিঙ্ক করুন",
   "dockSyncTaskbarPinsHint": "Windows টাস্কবারের পিন ও আনপিন স্বয়ংক্রিয়ভাবে প্রতিফলিত করে। ডক পিন অপরিবর্তিত রাখতে এটি বন্ধ রাখুন।",
+  "dockHideSystemHosts": "Windows ইনস্টলার ও UI হোস্ট লুকান",
+  "dockHideSystemHostsHint": "পিন করা না থাকলে অস্থায়ী Windows ইনস্টলার (msiexec) এবং সিস্টেম UI হোস্ট (PickerHost, ScreenClippingHost ইত্যাদি) ডক থেকে লুকিয়ে রাখে।",
   "notificationsCustomToasts": "Muelle নোটিফিকেশন ব্যানার",
   "notificationsCustomToastsHint": "সতর্কতা এলে Muelle-এর গ্লাস নোটিফিকেশন ব্যানার দেখায় (শুধু ক্লাসিক Windows ব্যানার ব্যবহার করতে বন্ধ করুন)।",
   "startMenuDirectUninstall": "সম্ভব হলে সেটিংস না খুলেই সরাসরি আনইনস্টল করার চেষ্টা করুন",

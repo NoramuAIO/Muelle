@@ -101,6 +101,24 @@ impl WindowTracker {
     /// Optionally includes shell-cloaked windows on other Windows/tiling-WM
     /// workspaces. App-cloaked and inherited-cloak windows remain excluded.
     pub fn list_with_workspaces(&mut self, show_other_workspaces: bool) -> Vec<TrackedWindow> {
+        self.collect_windows(show_other_workspaces)
+    }
+
+    /// Lists windows for the Dock, optionally filtering out Windows installers
+    /// and system UI/overlay hosts.
+    pub fn list_for_dock(
+        &mut self,
+        show_other_workspaces: bool,
+        hide_system_hosts: bool,
+    ) -> Vec<TrackedWindow> {
+        let mut windows = self.collect_windows(show_other_workspaces);
+        if hide_system_hosts {
+            windows.retain(|window| !is_dock_ignored_app(&window.app_id));
+        }
+        windows
+    }
+
+    fn collect_windows(&mut self, show_other_workspaces: bool) -> Vec<TrackedWindow> {
         let windows: Vec<TrackedWindow> = enum_top_windows()
             .into_iter()
             .filter(|&hwnd| is_app_window(hwnd, show_other_workspaces))
@@ -259,7 +277,7 @@ pub fn is_running(app_id: &str) -> bool {
 }
 
 /// The executable a process runs, if it can be queried.
-fn process_image(pid: u32) -> Option<String> {
+pub(crate) fn process_image(pid: u32) -> Option<String> {
     // SAFETY: The handle is closed before returning; the buffer has the
     // declared length.
     unsafe {
@@ -1028,6 +1046,121 @@ pub fn is_start_or_search_host(image: &str) -> bool {
         .get(..11)
         .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
     system && HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host))
+}
+
+/// Returns `true` when `app_id` identifies a Windows installer, update stub,
+/// or transient system UI/overlay host that should stay hidden from the Dock.
+#[must_use]
+pub fn is_dock_ignored_app(app_id: &str) -> bool {
+    const SYSTEM_UI_AND_INSTALLER_EXES: [&str; 42] = [
+        "TextInputHost.exe",
+        "ShellExperienceHost.exe",
+        "StartMenuExperienceHost.exe",
+        "SearchHost.exe",
+        "ShellHost.exe",
+        "PickerHost.exe",
+        "ScreenClippingHost.exe",
+        "CredentialUIBroker.exe",
+        "consent.exe",
+        "OpenWith.exe",
+        "LockApp.exe",
+        "ApplicationFrameHost.exe",
+        "WWAHost.exe",
+        "RuntimeBroker.exe",
+        "backgroundTaskHost.exe",
+        "dllhost.exe",
+        "conhost.exe",
+        "sihost.exe",
+        "ctfmon.exe",
+        "SmartScreen.exe",
+        "SearchApp.exe",
+        "SearchUI.exe",
+        "UserOOBEBroker.exe",
+        "TaskHostw.exe",
+        "credwiz.exe",
+        "msiexec.exe",
+        "wusa.exe",
+        "dismhost.exe",
+        "dism.exe",
+        "setuphost.exe",
+        "setupprep.exe",
+        "trustedinstaller.exe",
+        "tiworker.exe",
+        "pkgmgr.exe",
+        "ocsetup.exe",
+        "installagent.exe",
+        "installagentuserbroker.exe",
+        "usoclient.exe",
+        "musnotification.exe",
+        "musnotificationux.exe",
+        "wuauclt.exe",
+        "upfc.exe",
+    ];
+    const IGNORED_AUMID_PREFIXES: [&str; 20] = [
+        "microsoft.creddialoghost_",
+        "microsoft.win32webviewhost_",
+        "microsoft.windows.capturepicker_",
+        "microsoft.windows.pinningconfirmationdialog_",
+        "microsoft.accountscontrol_",
+        "microsoft.aad.brokerplugin_",
+        "microsoft.windows.cloudexperiencehost_",
+        "microsoft.windows.apprep.chxapp_",
+        "microsoft.lockapp_",
+        "microsoftwindows.client.cbs_",
+        "microsoftwindows.client.core_",
+        "microsoft.asynctextservice_",
+        "microsoft.bioenrollment_",
+        "microsoft.ecapp_",
+        "microsoft.windows.shellexperiencehost_",
+        "microsoft.windows.startmenuexperiencehost_",
+        "microsoft.windows.search_",
+        "microsoft.windows.cortana_",
+        "microsoft.xboxgamecallableui_",
+        "microsoft.ppiprojection_",
+    ];
+
+    let trimmed = app_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = trimmed.replace('/', "\\").to_ascii_lowercase();
+    if let Some(aumid) = normalized.strip_prefix("shell:appsfolder\\") {
+        return IGNORED_AUMID_PREFIXES
+            .iter()
+            .any(|prefix| aumid.starts_with(prefix));
+    }
+
+    let file_name = normalized
+        .rsplit('\\')
+        .next()
+        .unwrap_or(normalized.as_str());
+    let in_windows = normalized
+        .get(1..)
+        .is_some_and(|rest| rest.starts_with(":\\windows\\"));
+    if in_windows
+        && SYSTEM_UI_AND_INSTALLER_EXES
+            .iter()
+            .any(|exe| file_name.eq_ignore_ascii_case(exe))
+    {
+        return true;
+    }
+
+    let in_installer_cache = normalized.contains(":\\windows\\installer\\")
+        || normalized.contains("\\programdata\\package cache\\")
+        || normalized.contains("\\appdata\\local\\squirreltemp\\");
+    if in_installer_cache && (file_name.ends_with(".exe") || file_name.ends_with(".tmp")) {
+        return true;
+    }
+
+    let in_temp = normalized.contains("\\appdata\\local\\temp\\")
+        || normalized.contains(":\\windows\\temp\\");
+    in_temp
+        && (file_name.ends_with(".tmp")
+            || file_name.starts_with("setup")
+            || file_name.starts_with("install")
+            || file_name.starts_with("unins")
+            || file_name.ends_with("setup.exe")
+            || file_name.ends_with("installer.exe"))
 }
 
 /// Returns `true` when an uncloaked Windows Start/Search rectangle intersects `dock_rect`.
@@ -1867,6 +2000,37 @@ mod tests {
             r"C:\Program Files\Player\player.exe"
         ));
         assert!(!is_shell_overlay_host("€"));
+    }
+
+    #[test]
+    fn dock_ignored_app_hides_windows_installers_and_ui_hosts_but_keeps_user_apps() {
+        for hidden in [
+            r"C:\Windows\System32\PickerHost.exe",
+            r"c:\windows\system32\msiexec.exe",
+            r"C:\Windows\SystemApps\MicrosoftWindows.Client.Core_cw5n1h2txyewy\ScreenClippingHost.exe",
+            r"C:\Windows\System32\CredentialUIBroker.exe",
+            r"C:\Windows\System32\OpenWith.exe",
+            r"C:\Windows\System32\wusa.exe",
+            r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe",
+            r"C:\ProgramData\Package Cache\{1234}\vcredist_x64.exe",
+            r"C:\Users\Mustafa\AppData\Local\Temp\is-12345.tmp\app-setup.exe",
+            r"C:\Users\Mustafa\AppData\Local\Temp\nszA1B2.tmp",
+            "shell:AppsFolder\\Microsoft.CredDialogHost_cw5n1h2txyewy!App",
+            "shell:AppsFolder\\Microsoft.Windows.CapturePicker_cw5n1h2txyewy!App",
+        ] {
+            assert!(is_dock_ignored_app(hidden), "expected hidden: {hidden}");
+        }
+
+        for kept in [
+            r"C:\Windows\explorer.exe",
+            r"C:\Windows\System32\Taskmgr.exe",
+            r"C:\Program Files\Spotify\Spotify.exe",
+            r"D:\Apps\setup\my-tool.exe",
+            "shell:AppsFolder\\Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+            "€",
+        ] {
+            assert!(!is_dock_ignored_app(kept), "expected kept: {kept}");
+        }
     }
 
     #[test]

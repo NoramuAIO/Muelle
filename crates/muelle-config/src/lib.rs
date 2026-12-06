@@ -110,6 +110,8 @@ pub struct Config {
     pub dock_hiding_opacity: Option<u8>,
     /// Mirror Windows taskbar pins/unpins onto the Dock dynamically (off by default to keep Dock pins independent).
     pub dock_sync_taskbar_pins: bool,
+    /// Hide Windows installers and UI/overlay system hosts (PickerHost, ScreenClippingHost, msiexec, etc.) from the Dock unless explicitly pinned.
+    pub dock_hide_system_hosts: bool,
     /// Keep Menu Bar work-area clearance active so open apps stay below the top bar even in Automatic/Intelligent hiding.
     pub menu_bar_keep_windows_below: bool,
     /// Customize menu bar background color (`#RRGGBB`) while Automatic or Intelligent hiding is active.
@@ -787,6 +789,7 @@ impl Default for Config {
             dock_hiding_background: None,
             dock_hiding_opacity: None,
             dock_sync_taskbar_pins: false,
+            dock_hide_system_hosts: true,
             menu_bar_keep_windows_below: true,
             menu_bar_hiding_background: None,
             menu_bar_hiding_opacity: None,
@@ -2076,7 +2079,10 @@ mod tests {
         let mut right_custom = sanitized.clone();
         right_custom.menu_bar_right_items.widgets = false;
         right_custom.menu_bar_right_items.task_view = false;
+        right_custom.dock_hide_system_hosts = false;
         mirror.sync_from_config(&right_custom);
+        assert!(Config::default().dock_hide_system_hosts);
+        assert!(!mirror.dock.hide_system_hosts);
         assert!(!mirror.menubar.right_items.widgets);
         assert!(!mirror.menubar.right_items.task_view);
         assert!(mirror.menubar.right_items.network);

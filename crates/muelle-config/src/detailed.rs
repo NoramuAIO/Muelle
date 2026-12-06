@@ -116,6 +116,7 @@ pub struct DockDetailedConfig {
     pub hiding_background: Option<String>,
     pub hiding_opacity: Option<u8>,
     pub sync_taskbar_pins: bool,
+    pub hide_system_hosts: bool,
 }
 
 impl Default for DockDetailedConfig {
@@ -134,6 +135,7 @@ impl Default for DockDetailedConfig {
             hiding_background: None,
             hiding_opacity: None,
             sync_taskbar_pins: false,
+            hide_system_hosts: true,
         }
     }
 }
@@ -653,6 +655,7 @@ impl DetailedConfigs {
             .clone_from(&config.dock_hiding_background);
         self.dock.hiding_opacity = config.dock_hiding_opacity;
         self.dock.sync_taskbar_pins = config.dock_sync_taskbar_pins;
+        self.dock.hide_system_hosts = config.dock_hide_system_hosts;
 
         self.start.enable_pins = config.start_menu_show_pinned;
         self.start.pinned_apps.clone_from(&config.start_menu_pinned);
@@ -738,6 +741,10 @@ impl DetailedConfigs {
         }
         if self.dock.sync_taskbar_pins != previous.dock.sync_taskbar_pins {
             config.dock_sync_taskbar_pins = self.dock.sync_taskbar_pins;
+            changed = true;
+        }
+        if self.dock.hide_system_hosts != previous.dock.hide_system_hosts {
+            config.dock_hide_system_hosts = self.dock.hide_system_hosts;
             changed = true;
         }
         if self.menubar.keep_windows_below != previous.menubar.keep_windows_below {

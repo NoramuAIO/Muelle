@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "Widgets",
   "dockSyncTaskbarPins": "Sync with Windows taskbar pins",
   "dockSyncTaskbarPinsHint": "Mirrors pins and unpins from the Windows taskbar automatically. Leave off so your Dock pins never change on their own.",
+  "dockHideSystemHosts": "Hide Windows installers & UI hosts",
+  "dockHideSystemHostsHint": "Filters temporary Windows installers (msiexec) and system UI hosts (PickerHost, ScreenClippingHost, credential prompts) out of the Dock unless pinned.",
   "notificationsCustomToasts": "Muelle notification banners",
   "notificationsCustomToastsHint": "Shows Muelle's frosted notification popups when alerts arrive (turn off to use classic Windows banners only).",
   "startMenuDirectUninstall": "Try uninstalling directly without opening Settings",

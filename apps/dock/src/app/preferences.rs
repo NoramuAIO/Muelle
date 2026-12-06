@@ -86,7 +86,17 @@ pub(super) fn roster_from(config: &Config) -> Roster {
                 .collect(),
         })
         .collect();
-    let mut roster = Roster::new(pinned, config.recent.clone()).with_groups(groups);
+    let recent = if config.dock_hide_system_hosts {
+        config
+            .recent
+            .iter()
+            .filter(|id| !tracker::is_dock_ignored_app(id) || pinned.contains(id))
+            .cloned()
+            .collect()
+    } else {
+        config.recent.clone()
+    };
+    let mut roster = Roster::new(pinned, recent).with_groups(groups);
     apply_explorer_pin(&mut roster, config.pin_explorer);
     roster
 }
@@ -216,6 +226,20 @@ impl App {
         let hiding_changed = config.auto_hide != self.config.auto_hide
             || config.smart_hide != self.config.smart_hide;
         let workspaces_changed = config.show_other_workspaces != self.config.show_other_workspaces;
+        let hide_hosts_changed =
+            config.dock_hide_system_hosts != self.config.dock_hide_system_hosts;
+        if config.dock_hide_system_hosts {
+            let ignored: Vec<String> = self
+                .roster
+                .recent()
+                .iter()
+                .filter(|id| tracker::is_dock_ignored_app(id))
+                .cloned()
+                .collect();
+            for id in ignored {
+                self.roster.forget_recent(&id);
+            }
+        }
         let moved = config.dock_position != self.config.dock_position
             || config.dock_monitor != self.config.dock_monitor;
         apply_explorer_pin(&mut self.roster, config.pin_explorer);
@@ -237,7 +261,7 @@ impl App {
         self.schedule_update();
         self.sync_break_timer();
         self.sync_taskband();
-        if workspaces_changed {
+        if workspaces_changed || hide_hosts_changed {
             self.sync()?;
         }
         self.sync_thumbnails();

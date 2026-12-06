@@ -69,11 +69,12 @@ pub(crate) const TICK_TIMER: usize = 144;
 
 const TOAST_WIDTH: f32 = 360.0;
 const CARD_MIN_H: f32 = 74.0;
-const CARD_MAX_H: f32 = 146.0;
+const CARD_MAX_H: f32 = 192.0;
 const CARD_GAP: f32 = 10.0;
 const SCREEN_MARGIN: f32 = 14.0;
 const MAX_VISIBLE: usize = 3;
 const LIFETIME: Duration = Duration::from_secs(6);
+const ALARM_LIFETIME: Duration = Duration::from_secs(180);
 const MAX_SEEN_IDS: usize = 128;
 
 #[derive(Default, PartialEq, Eq)]
@@ -137,10 +138,18 @@ impl ToastWatch {
         thread::Builder::new()
             .name("muelle-toast-watch".into())
             .spawn(move || {
-                let initial = notifications::load_recent();
+                let initial = notifications::load_live();
+                notifications::record_non_alarm_history(&initial);
                 let mut last_id = initial.iter().map(|n| n.id).max().unwrap_or(0);
                 let mut last_arrival = initial.iter().map(|n| n.arrival_unix).max().unwrap_or(0);
                 let mut seen: HashSet<i64> = initial.iter().map(|n| n.id).collect();
+                let mut live_alarm_ids: HashSet<i64> = initial
+                    .iter()
+                    .filter(|n| n.is_alarm_like())
+                    .map(|n| n.id)
+                    .collect();
+                let mut suppress_retries: u8 = if live_alarm_ids.is_empty() { 0 } else { 4 };
+                let mut idle_alarm_polls: u8 = 0;
                 let mut last_fp = read_db_wal_fingerprint(&dir);
 
                 // SAFETY: Valid folder path held across `FindFirstChangeNotificationW`.
@@ -158,55 +167,101 @@ impl ToastWatch {
                     // Bounded wait catches both directory change events and open SQLite WAL
                     // appends that bypass NTFS directory mtime notifications.
                     // SAFETY: Valid notification handle for this thread's watch loop.
-                    let wait = unsafe { WaitForSingleObject(handle, 350) };
+                    let wait = unsafe { WaitForSingleObject(handle, 120) };
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
                     let signaled = wait.0 == 0;
                     if signaled {
-                        thread::sleep(Duration::from_millis(70));
+                        thread::sleep(Duration::from_millis(45));
                         // SAFETY: Re-arm directory change notification handle.
                         unsafe {
                             let _ = FindNextChangeNotification(handle);
                         }
                     }
                     let fp = read_db_wal_fingerprint(&dir);
-                    if !signaled && fp == last_fp {
+                    let db_changed = signaled || fp != last_fp;
+                    let has_live_alarm = !live_alarm_ids.is_empty();
+                    if !db_changed && suppress_retries == 0 && !has_live_alarm {
                         continue;
                     }
                     last_fp = fp;
-                    let latest = notifications::load_recent();
-                    let mut fresh: Vec<NotificationItem> = latest
-                        .into_iter()
-                        .filter(|item| {
-                            !seen.contains(&item.id)
-                                && (item.id > last_id || item.arrival_unix > last_arrival)
-                        })
-                        .collect();
-                    if !fresh.is_empty() {
-                        fresh.sort_by_key(|i| i.id);
-                        if seen.len() > MAX_SEEN_IDS {
-                            seen.retain(|&id| id >= last_id.saturating_sub(40));
-                        }
-                        for item in &fresh {
-                            seen.insert(item.id);
-                            last_id = last_id.max(item.id);
-                            last_arrival = last_arrival.max(item.arrival_unix);
-                        }
-                        warm_app_icons(&fresh);
-                        let ptr = Box::into_raw(Box::new(fresh));
-                        // SAFETY: Ownership transfers to UI message handler (`take_arrived`).
-                        unsafe {
-                            if PostMessageW(
-                                Some(HWND(target_hwnd as *mut _)),
-                                TOAST_ARRIVED,
-                                WPARAM(0),
-                                LPARAM(ptr as isize),
-                            )
-                            .is_err()
-                            {
-                                drop(Box::from_raw(ptr));
+
+                    let should_query_db = if db_changed {
+                        idle_alarm_polls = 0;
+                        true
+                    } else if has_live_alarm {
+                        idle_alarm_polls = idle_alarm_polls.wrapping_add(1);
+                        idle_alarm_polls >= 4
+                    } else {
+                        false
+                    };
+
+                    if should_query_db {
+                        idle_alarm_polls = 0;
+                        let latest = notifications::load_live();
+                        notifications::record_non_alarm_history(&latest);
+                        let live_ids: Vec<i64> = latest.iter().map(|n| n.id).collect();
+                        let alarm_now = latest.iter().any(NotificationItem::is_alarm_like);
+                        let alarm_removed = live_alarm_ids.iter().any(|id| !live_ids.contains(id));
+                        live_alarm_ids = latest
+                            .iter()
+                            .filter(|n| n.is_alarm_like())
+                            .map(|n| n.id)
+                            .collect();
+
+                        let mut fresh: Vec<NotificationItem> = latest
+                            .into_iter()
+                            .filter(|item| {
+                                !seen.contains(&item.id)
+                                    && (item.id > last_id || item.arrival_unix > last_arrival)
+                            })
+                            .collect();
+                        if !fresh.is_empty() {
+                            fresh.sort_by_key(|i| i.id);
+                            if seen.len() > MAX_SEEN_IDS {
+                                seen.retain(|&id| id >= last_id.saturating_sub(40));
                             }
+                            for item in &fresh {
+                                seen.insert(item.id);
+                                last_id = last_id.max(item.id);
+                                last_arrival = last_arrival.max(item.arrival_unix);
+                            }
+                            warm_app_icons(&fresh);
+                            suppress_retries = 4;
+                        }
+                        if alarm_now || suppress_retries > 0 {
+                            let suppressed = notifications::suppress_native_toast_banner(alarm_now);
+                            if suppressed && !alarm_now {
+                                suppress_retries = 0;
+                            } else {
+                                suppress_retries = suppress_retries.saturating_sub(1);
+                            }
+                        }
+                        if !fresh.is_empty() || alarm_removed {
+                            let update = ToastWatchUpdate { fresh, live_ids };
+                            let ptr = Box::into_raw(Box::new(update));
+                            // SAFETY: Ownership transfers to UI message handler (`take_arrived`).
+                            unsafe {
+                                if PostMessageW(
+                                    Some(HWND(target_hwnd as *mut _)),
+                                    TOAST_ARRIVED,
+                                    WPARAM(0),
+                                    LPARAM(ptr as isize),
+                                )
+                                .is_err()
+                                {
+                                    drop(Box::from_raw(ptr));
+                                }
+                            }
+                        }
+                    } else if suppress_retries > 0 || has_live_alarm {
+                        let suppressed =
+                            notifications::suppress_native_toast_banner(has_live_alarm);
+                        if suppressed && !has_live_alarm {
+                            suppress_retries = 0;
+                        } else {
+                            suppress_retries = suppress_retries.saturating_sub(1);
                         }
                     }
                 }
@@ -226,13 +281,21 @@ impl Drop for ToastWatch {
     }
 }
 
-/// Reclaims boxed items transferred from [`ToastWatch`].
-pub(crate) fn take_arrived(ptr: isize) -> Vec<NotificationItem> {
+pub(crate) struct ToastWatchUpdate {
+    pub fresh: Vec<NotificationItem>,
+    pub live_ids: Vec<i64>,
+}
+
+/// Reclaims boxed watcher updates transferred from [`ToastWatch`].
+pub(crate) fn take_arrived(ptr: isize) -> ToastWatchUpdate {
     if ptr == 0 {
-        return Vec::new();
+        return ToastWatchUpdate {
+            fresh: Vec::new(),
+            live_ids: Vec::new(),
+        };
     }
     // SAFETY: Paired exclusively with `Box::into_raw` inside `ToastWatch`.
-    let boxed: Box<Vec<NotificationItem>> = unsafe { Box::from_raw(ptr as *mut _) };
+    let boxed: Box<ToastWatchUpdate> = unsafe { Box::from_raw(ptr as *mut _) };
     *boxed
 }
 
@@ -241,6 +304,7 @@ struct LiveToast {
     item: NotificationItem,
     card_rect: RECT,
     close_rect: RECT,
+    action_rects: Vec<(RECT, notifications::ToastActionButton)>,
     expires_at: Instant,
 }
 
@@ -248,6 +312,7 @@ struct LiveToast {
 pub enum ToastAction {
     OpenCenter,
     DismissToast(i64),
+    InvokeAction(i64, notifications::ToastActionButton),
     DismissAll,
 }
 
@@ -266,6 +331,7 @@ struct PreparedToast {
     app_brush: LabelBrush,
     title_brush: LabelBrush,
     body_brush: Option<LabelBrush>,
+    action_brushes: Vec<(LabelBrush, notifications::ToastActionButton)>,
     icon: Option<IconImage>,
     card_h: i32,
 }
@@ -336,15 +402,58 @@ fn prepare_card(
     if let Some(body) = &body_brush {
         content_h += px(3.0) + body.height;
     }
+    let actions: Vec<_> = item.actions.iter().take(3).cloned().collect();
+    let mut action_brushes = Vec::with_capacity(actions.len());
+    if !actions.is_empty() {
+        let row_w = (card_width - px(28.0)).max(80.0);
+        let gap = px(8.0);
+        let btn_w = ((row_w - gap * (actions.len() as f32 - 1.0)) / actions.len() as f32
+            - px(14.0))
+        .max(36.0);
+        for action in actions {
+            let brush = gfx.text_brush_fitted(&action.content, scale, 11.5, true, ink, btn_w)?;
+            action_brushes.push((brush, action));
+        }
+        content_h += px(38.0);
+    }
     let card_h = content_h.clamp(px(CARD_MIN_H), px(CARD_MAX_H)).round() as i32;
     let icon = load_toast_visual_icon(item, icon_side);
     Ok(PreparedToast {
         app_brush,
         title_brush,
         body_brush,
+        action_brushes,
         icon,
         card_h,
     })
+}
+
+fn card_action_rects(
+    scale: f32,
+    card_width: f32,
+    card_top: f32,
+    card_h: f32,
+    actions: &[(LabelBrush, notifications::ToastActionButton)],
+) -> Vec<(RECT, notifications::ToastActionButton)> {
+    if actions.is_empty() {
+        return Vec::new();
+    }
+    let px = |v: f32| (v * scale).round();
+    let x0 = px(14.0);
+    let total_w = (card_width - px(28.0)).max(60.0);
+    let gap = px(8.0);
+    let n = actions.len() as f32;
+    let btn_w = ((total_w - gap * (n - 1.0)) / n).max(32.0);
+    let btn_h = px(28.0);
+    let btn_y = card_top + card_h - px(10.0) - btn_h;
+    actions
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, action))| {
+            let bx = x0 + idx as f32 * (btn_w + gap);
+            (rect_f(bx, btn_y, btn_w, btn_h), action.clone())
+        })
+        .collect()
 }
 
 impl ToastOverlay {
@@ -409,12 +518,20 @@ impl ToastOverlay {
                     close_side,
                     close_side,
                 );
+                let action_rects =
+                    card_action_rects(scale, width as f32, cy, card_h, &prep.action_brushes);
+                let ttl = if item.is_alarm_like() {
+                    ALARM_LIFETIME
+                } else {
+                    LIFETIME
+                };
                 cy += card_h + gap as f32;
                 LiveToast {
                     item,
                     card_rect,
                     close_rect,
-                    expires_at: now + LIFETIME,
+                    action_rects,
+                    expires_at: now + ttl,
                 }
             })
             .collect();
@@ -484,6 +601,26 @@ impl ToastOverlay {
         self.hwnd
     }
 
+    pub fn item(&self, id: i64) -> Option<&NotificationItem> {
+        self.toasts
+            .iter()
+            .find(|t| t.item.id == id)
+            .map(|t| &t.item)
+    }
+
+    pub fn sync_live_ids(&mut self, gfx: &Gfx, live_ids: &[i64]) -> Result<bool> {
+        let before = self.toasts.len();
+        self.toasts
+            .retain(|t| !t.item.is_alarm_like() || live_ids.contains(&t.item.id));
+        if self.toasts.is_empty() {
+            return Ok(false);
+        }
+        if self.toasts.len() != before {
+            self.relayout(gfx)?;
+        }
+        Ok(true)
+    }
+
     pub fn prune_expired(&mut self, gfx: &Gfx, pointer: POINT) -> Result<bool> {
         let now = Instant::now();
         let hovering = contains(self.bounds, pointer);
@@ -535,6 +672,8 @@ impl ToastOverlay {
                 close_side,
                 close_side,
             );
+            toast.action_rects =
+                card_action_rects(self.scale, width as f32, cy, card_h, &prep.action_brushes);
             cy += card_h + gap as f32;
         }
         self.rebuild_prepared(gfx, &prepared, false)?;
@@ -556,6 +695,11 @@ impl ToastOverlay {
         for t in &self.toasts {
             if contains(t.close_rect, point) {
                 return Some(ToastAction::DismissToast(t.item.id));
+            }
+            for (rect, action) in &t.action_rects {
+                if contains(*rect, point) {
+                    return Some(ToastAction::InvokeAction(t.item.id, action.clone()));
+                }
             }
             if contains(t.card_rect, point) {
                 return Some(ToastAction::OpenCenter);
@@ -725,6 +869,39 @@ impl ToastOverlay {
 
             zones.push((toast.card_rect, HoverCursor::Hand));
             zones.push((toast.close_rect, HoverCursor::Hand));
+            for ((action_rect, _), (label, btn)) in
+                toast.action_rects.iter().zip(prep.action_brushes.iter())
+            {
+                let local_r = rect_f(
+                    action_rect.left as f32 - r.left as f32,
+                    action_rect.top as f32 - r.top as f32,
+                    (action_rect.right - action_rect.left) as f32,
+                    (action_rect.bottom - action_rect.top) as f32,
+                );
+                let is_primary_dismiss = btn.arguments.to_ascii_lowercase().contains("dismiss")
+                    || (toast.item.is_alarm_like()
+                        && !btn.arguments.to_ascii_lowercase().contains("snooze"));
+                let fill = if is_primary_dismiss {
+                    accent_bg
+                } else {
+                    pill_fill
+                };
+                add_rounded_box(c, &cl, local_r, px(9.0), fill)?;
+                let bw = (local_r.right - local_r.left) as f32;
+                let bh = (local_r.bottom - local_r.top) as f32;
+                add_sprite(
+                    c,
+                    &cl,
+                    &label.brush,
+                    (
+                        local_r.left as f32 + (bw - label.width).max(0.0) * 0.5,
+                        local_r.top as f32 + (bh - label.height).max(0.0) * 0.5,
+                    ),
+                    (label.width, label.height),
+                    0.96,
+                )?;
+                zones.push((*action_rect, HoverCursor::Hand));
+            }
             layers.InsertAtTop(&card)?;
         }
 
@@ -874,4 +1051,61 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 
 pub(crate) fn decode(raw: isize) -> DecodedEvent {
     decode_event(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_action(label: &str, args: &str) -> notifications::ToastActionButton {
+        notifications::ToastActionButton {
+            content: label.into(),
+            arguments: args.into(),
+            activation_type: "background".into(),
+        }
+    }
+
+    #[test]
+    fn toast_action_rects_and_hit_testing_distinguish_close_actions_and_card() {
+        let actions = [
+            test_action("Kapat", "?type=timer&id=2&action=dismiss"),
+            test_action("Ertele", "?type=timer&id=2&action=snooze"),
+        ];
+        let x0 = 14.0f32;
+        let total_w = (360.0f32 - 28.0f32).max(60.0);
+        let gap = 8.0f32;
+        let btn_w = (total_w - gap) / 2.0;
+        let rects = vec![
+            (rect_f(x0, 74.0, btn_w, 28.0), actions[0].clone()),
+            (
+                rect_f(x0 + btn_w + gap, 74.0, btn_w, 28.0),
+                actions[1].clone(),
+            ),
+        ];
+        let toast = LiveToast {
+            item: NotificationItem {
+                id: 55,
+                app_id: "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App".into(),
+                app_name: "Saat".into(),
+                title: "Süre doldu".into(),
+                body: "Zamanlayıcı (2)".into(),
+                arrival_unix: 1000,
+                image_path: None,
+                scenario: Some("alarm".into()),
+                actions: actions.to_vec(),
+            },
+            card_rect: rect_f(0.0, 0.0, 360.0, 112.0),
+            close_rect: rect_f(330.0, 10.0, 20.0, 20.0),
+            action_rects: rects.clone(),
+            expires_at: Instant::now() + ALARM_LIFETIME,
+        };
+        assert_ne!(rects[0].0.left, rects[1].0.left);
+        let hit_close = POINT { x: 340, y: 20 };
+        let hit_dismiss = POINT { x: 40, y: 85 };
+        let hit_card = POINT { x: 80, y: 40 };
+        assert!(contains(toast.close_rect, hit_close));
+        assert!(contains(toast.action_rects[0].0, hit_dismiss));
+        assert!(contains(toast.card_rect, hit_card));
+        assert!(!contains(toast.close_rect, hit_card));
+    }
 }

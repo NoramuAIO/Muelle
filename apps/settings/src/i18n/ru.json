@@ -383,6 +383,8 @@
   "menuBarRightItemWidgets": "Виджеты",
   "dockSyncTaskbarPins": "Синхронизация с закреплёнными Windows",
   "dockSyncTaskbarPinsHint": "Автоматически повторяет закрепление с панели задач Windows. Оставьте выключенным, чтобы значки Dock не менялись сами по себе.",
+  "dockHideSystemHosts": "Скрывать установщики и UI-хосты Windows",
+  "dockHideSystemHostsHint": "Скрывает временные установщики Windows (msiexec) и системные UI-процессы (PickerHost, ScreenClippingHost и др.) из Dock, если они не закреплены.",
   "notificationsCustomToasts": "Уведомления Muelle",
   "notificationsCustomToastsHint": "Показывает стеклянные карточки уведомлений Muelle (отключите, чтобы оставить только классические уведомления Windows).",
   "startMenuDirectUninstall": "Пытаться удалить напрямую без открытия Параметров",

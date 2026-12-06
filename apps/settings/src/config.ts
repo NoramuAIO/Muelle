@@ -82,6 +82,7 @@ export interface DockDetailedConfig {
   hidingBackground: string | null;
   hidingOpacity: number | null;
   syncTaskbarPins: boolean;
+  hideSystemHosts: boolean;
   rightItems: MenuBarRightItemsConfig;
 }
 export interface MenuBarDetailedConfig {
@@ -247,6 +248,7 @@ export interface Config {
   dockHidingBackground?: string | null;
   dockHidingOpacity?: number | null;
   dockSyncTaskbarPins?: boolean;
+  dockHideSystemHosts?: boolean;
   menuBarKeepWindowsBelow?: boolean;
   menuBarHidingBackground?: string | null;
   menuBarHidingOpacity?: number | null;

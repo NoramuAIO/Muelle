@@ -21,6 +21,7 @@ pub mod log;
 pub mod monitor;
 pub mod names;
 pub mod notifications;
+mod notifications_uia;
 pub mod pins;
 pub mod power;
 pub mod recycle_bin;
