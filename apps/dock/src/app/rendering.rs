@@ -296,24 +296,30 @@ impl App {
         };
         let mut dock = make_layout(&metrics);
         let available = (length_room - 2.0 * px(FLOAT_MARGIN)).max(1.0);
-        // A side dock often fills the height. Magnified, it spreads by up to
-        // half its growth past each end, which would put the first icon
-        // under the menu bar and the last off screen: room is kept for it.
-        // It scales with the icons, so one ratio fits both exactly.
+        // Reserve full hover magnification + weather expansion along EVERY edge (including Bottom
+        // on narrow vertical/portrait monitors) so hovering never overflows screen bounds.
         let mag_factor = (self.detailed.dock.magnification_range_px / 210.0).clamp(0.35, 2.0);
-        let spread = if edge.is_vertical() {
-            Magnifier {
-                range: RANGE_IN_ICONS * mag_factor * (metrics.icon + metrics.gap),
+        let weather_cap = if edge.is_vertical() { 1.06 } else { 1.08 };
+        let spread_for = |m: &Metrics| -> f32 {
+            let mag = Magnifier {
+                range: RANGE_IN_ICONS * mag_factor * (m.icon + m.gap),
                 max_scale,
             }
-            .max_growth()
-        } else {
-            0.0
+            .max_growth();
+            let weather_extra = if key.weather {
+                crate::weather::extra_length(m.icon, edge, weather_cap) * 2.0
+            } else {
+                0.0
+            };
+            mag.max(weather_extra)
         };
-        if dock.width + spread > available {
-            // Keep the roster reachable on a smaller display without
-            // changing the user's saved icon size.
-            metrics = metrics.scaled(available / (dock.width + spread));
+        for _ in 0..4 {
+            let spread = spread_for(&metrics);
+            if dock.width + spread <= available || metrics.icon <= 14.0 * scale {
+                break;
+            }
+            let ratio = (available / (dock.width + spread)).clamp(0.35, 0.999);
+            metrics = metrics.scaled(ratio);
             dock = make_layout(&metrics);
         }
         dock.width = dock.width.round();
@@ -369,26 +375,27 @@ impl App {
         let (dock_right, dock_bottom) = (dock_x + box_width, dock_y + box_height);
         // Room around the dock, in its own terms: before and after it along
         // the edge, inward (where icons grow and labels show) and outward.
-        // Outward never passes the screen edge: a display beyond it must not
-        // receive the sliding dock or its mouse input while it slides.
+        // Clamped strictly inside `screen` so portrait/narrow monitors and
+        // multi-monitor neighbors never see overflow or off-edge spills.
+        let min_y = screen.top + key.top_inset;
         let zone = move |before: f32, inward: f32, after: f32, outward: f32| match edge {
             DockEdge::Bottom => RECT {
-                left: (dock_x - before) as i32,
-                top: (dock_y - inward) as i32,
-                right: (dock_right + after) as i32,
+                left: ((dock_x - before) as i32).max(screen.left),
+                top: ((dock_y - inward) as i32).max(screen.top),
+                right: ((dock_right + after) as i32).min(screen.right),
                 bottom: ((dock_bottom + outward) as i32).min(screen.bottom),
             },
             DockEdge::Left => RECT {
                 left: ((dock_x - outward) as i32).max(screen.left),
-                top: (dock_y - before) as i32,
-                right: (dock_right + inward) as i32,
-                bottom: (dock_bottom + after) as i32,
+                top: ((dock_y - before) as i32).max(min_y),
+                right: ((dock_right + inward) as i32).min(screen.right),
+                bottom: ((dock_bottom + after) as i32).min(screen.bottom),
             },
             DockEdge::Right => RECT {
-                left: (dock_x - inward) as i32,
-                top: (dock_y - before) as i32,
+                left: ((dock_x - inward) as i32).max(screen.left),
+                top: ((dock_y - before) as i32).max(min_y),
                 right: ((dock_right + outward) as i32).min(screen.right),
-                bottom: (dock_bottom + after) as i32,
+                bottom: ((dock_bottom + after) as i32).min(screen.bottom),
             },
         };
 
@@ -530,22 +537,22 @@ impl App {
             // as long as the dock (plus how far its icons spread).
             edge_zone: match edge {
                 DockEdge::Bottom => RECT {
-                    left: (dock_x - side_growth) as i32,
+                    left: ((dock_x - side_growth) as i32).max(screen.left),
                     top: screen.bottom - REVEAL_STRIP,
-                    right: (dock_right + side_growth) as i32,
+                    right: ((dock_right + side_growth) as i32).min(screen.right),
                     bottom: screen.bottom,
                 },
                 DockEdge::Left => RECT {
                     left: screen.left,
-                    top: (dock_y - side_growth) as i32,
+                    top: ((dock_y - side_growth) as i32).max(min_y),
                     right: screen.left + REVEAL_STRIP,
-                    bottom: (dock_bottom + side_growth) as i32,
+                    bottom: ((dock_bottom + side_growth) as i32).min(screen.bottom),
                 },
                 DockEdge::Right => RECT {
                     left: screen.right - REVEAL_STRIP,
-                    top: (dock_y - side_growth) as i32,
+                    top: ((dock_y - side_growth) as i32).max(min_y),
                     right: screen.right,
-                    bottom: (dock_bottom + side_growth) as i32,
+                    bottom: ((dock_bottom + side_growth) as i32).min(screen.bottom),
                 },
             },
             slide_distance: dock.height + margin + room,

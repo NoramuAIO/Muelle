@@ -4,12 +4,21 @@
 //! using Windows' inbox `winsqlite3.dll`, never holding a lock against `WpnUserService`.
 
 use std::{
+    collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
+use windows::{
+    Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+        Storage::Packaging::Appx::GetPackagesByPackageFamily,
+        UI::Shell::SHLoadIndirectString,
+    },
+    core::{HSTRING, PWSTR},
+};
 
 use crate::winsqlite::Database;
 
@@ -432,6 +441,7 @@ pub fn read_from_db_path(source: &Path) -> Vec<NotificationItem> {
         return Vec::new();
     };
     let mut items = Vec::new();
+    let mut package_cache: HashMap<String, Option<String>> = HashMap::new();
     let sql = "SELECT n.Id, COALESCE(h.PrimaryId, ''), n.ArrivalTime, n.Payload \
                FROM Notification n \
                LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId \
@@ -445,18 +455,187 @@ pub fn read_from_db_path(source: &Path) -> Vec<NotificationItem> {
         let Some(parsed) = parse_toast_payload(payload.as_bytes()) else {
             return;
         };
-        let app_name = resolve_app_name(&primary_id, &parsed.title);
+        let full_name = package_full_name_cached(&primary_id, &mut package_cache);
+        let title = resolve_ms_resource(&parsed.title, full_name.as_deref());
+        let body = parsed
+            .body
+            .lines()
+            .map(|line| resolve_ms_resource(line, full_name.as_deref()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let app_name = resolve_app_name(&primary_id, &title);
         items.push(NotificationItem {
             id,
             app_id: primary_id,
             app_name,
-            title: parsed.title,
-            body: parsed.body,
+            title,
+            body,
             arrival_unix,
             image_path: parsed.image_path,
         });
     });
     items
+}
+
+/// Resolves UWP `ms-resource:` strings using the sender package's PRI table,
+/// falling back cleanly to a readable humanized label if offline or unresolved.
+#[must_use]
+pub fn resolve_ms_resource(text: &str, package_full_name: Option<&str>) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() < "ms-resource:".len()
+        || !trimmed[.."ms-resource:".len()].eq_ignore_ascii_case("ms-resource:")
+    {
+        return text.to_owned();
+    }
+    if let Some(full_name) = package_full_name.filter(|s| !s.is_empty()) {
+        for candidate in ms_resource_indirect_candidates(full_name, trimmed) {
+            if let Some(resolved) = load_indirect_string(&candidate)
+                && !resolved.eq_ignore_ascii_case(&candidate)
+                && !resolved.starts_with("@{")
+            {
+                return resolved;
+            }
+        }
+    }
+    if let Some(direct) = load_indirect_string(trimmed)
+        && !direct.eq_ignore_ascii_case(trimmed)
+        && !direct.starts_with("@{")
+    {
+        return direct;
+    }
+    humanize_ms_resource_key(trimmed)
+}
+
+fn package_full_name_cached(
+    primary_id: &str,
+    cache: &mut HashMap<String, Option<String>>,
+) -> Option<String> {
+    let family = primary_id.split('!').next()?.trim();
+    if family.is_empty() || !family.contains('_') {
+        return None;
+    }
+    if let Some(found) = cache.get(family) {
+        return found.clone();
+    }
+    let resolved = query_package_full_name(family);
+    cache.insert(family.to_owned(), resolved.clone());
+    resolved
+}
+
+fn query_package_full_name(package_family: &str) -> Option<String> {
+    let family_h = HSTRING::from(package_family);
+    let mut count = 0u32;
+    let mut buffer_len = 0u32;
+    // SAFETY: Standard two-call buffer sizing query with null output pointers.
+    let first =
+        unsafe { GetPackagesByPackageFamily(&family_h, &mut count, None, &mut buffer_len, None) };
+    if first != ERROR_INSUFFICIENT_BUFFER || count == 0 || buffer_len == 0 {
+        return None;
+    }
+    let mut ptrs = vec![PWSTR::null(); count as usize];
+    let mut buffer = vec![0u16; buffer_len as usize];
+    // SAFETY: Caller-allocated arrays satisfy the exact lengths returned above.
+    let second = unsafe {
+        GetPackagesByPackageFamily(
+            &family_h,
+            &mut count,
+            Some(ptrs.as_mut_ptr()),
+            &mut buffer_len,
+            Some(PWSTR(buffer.as_mut_ptr())),
+        )
+    };
+    if second != ERROR_SUCCESS || count == 0 {
+        return None;
+    }
+    let first_ptr = ptrs[0];
+    if first_ptr.0.is_null() {
+        return None;
+    }
+    // SAFETY: `GetPackagesByPackageFamily` nul-terminated the string inside `buffer`.
+    unsafe { first_ptr.to_string().ok() }.filter(|s| !s.is_empty())
+}
+
+fn ms_resource_indirect_candidates(package_full_name: &str, uri: &str) -> Vec<String> {
+    let pkg_name = package_full_name.split('_').next().unwrap_or("");
+    let rest = &uri["ms-resource:".len()..];
+    let mut candidates = Vec::with_capacity(4);
+    if let Some(after_slashes) = rest.strip_prefix("//") {
+        if let Some(rel) = after_slashes.strip_prefix('/') {
+            if !pkg_name.is_empty() {
+                candidates.push(format!(
+                    "@{{{package_full_name}?ms-resource://{pkg_name}/{rel}}}"
+                ));
+            }
+            candidates.push(format!("@{{{package_full_name}?{uri}}}"));
+        } else {
+            candidates.push(format!("@{{{package_full_name}?{uri}}}"));
+        }
+        return candidates;
+    }
+    let rel = rest.trim_start_matches('/');
+    if !rel.is_empty() {
+        if !pkg_name.is_empty() {
+            if !rel.contains('/') {
+                candidates.push(format!(
+                    "@{{{package_full_name}?ms-resource://{pkg_name}/Resources/{rel}}}"
+                ));
+            }
+            candidates.push(format!(
+                "@{{{package_full_name}?ms-resource://{pkg_name}/{rel}}}"
+            ));
+        }
+        if !rel.contains('/') {
+            candidates.push(format!(
+                "@{{{package_full_name}?ms-resource:///Resources/{rel}}}"
+            ));
+        }
+    }
+    candidates.push(format!("@{{{package_full_name}?{uri}}}"));
+    candidates
+}
+
+fn load_indirect_string(indirect: &str) -> Option<String> {
+    let mut buffer = [0u16; 512];
+    // SAFETY: Writes nul-terminated UTF-16 output into bounded stack buffer.
+    if unsafe { SHLoadIndirectString(&HSTRING::from(indirect), &mut buffer, None) }.is_ok() {
+        let len = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(buffer.len());
+        if len > 0 {
+            return Some(String::from_utf16_lossy(&buffer[..len]));
+        }
+    }
+    None
+}
+
+fn humanize_ms_resource_key(uri: &str) -> String {
+    let key = uri["ms-resource:".len()..]
+        .rsplit(['/', ':'])
+        .find(|seg| !seg.is_empty())
+        .unwrap_or(uri);
+    let mut out = String::with_capacity(key.len() + 4);
+    let mut prev_lower = false;
+    for ch in key.chars() {
+        if ch == '_' || ch == '-' || ch == '.' {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+            prev_lower = false;
+            continue;
+        }
+        if prev_lower && ch.is_uppercase() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        prev_lower = ch.is_lowercase();
+        out.push(ch);
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        uri.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn resolve_app_name(primary_id: &str, fallback_title: &str) -> String {

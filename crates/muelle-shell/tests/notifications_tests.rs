@@ -1,6 +1,6 @@
 use muelle_shell::notifications::{
     NotificationItem, NotificationState, app_label_from_primary_id, filetime_to_unix_secs,
-    filter_visible, parse_toast_payload, read_from_db_path,
+    filter_visible, parse_toast_payload, read_from_db_path, resolve_ms_resource,
 };
 
 #[test]
@@ -140,4 +140,17 @@ fn parses_cdata_and_local_logo_images_cleanly() {
         Some(img_path.to_string_lossy().as_ref())
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolves_and_humanizes_ms_resource_uris_without_touching_plain_text() {
+    assert_eq!(resolve_ms_resource("Normal title", None), "Normal title");
+    assert_eq!(
+        resolve_ms_resource("ms-resource:TimerDoneText", None),
+        "Timer Done Text"
+    );
+    assert_eq!(
+        resolve_ms_resource("ms-resource:///Resources/Alarm_Snooze", None),
+        "Alarm Snooze"
+    );
 }

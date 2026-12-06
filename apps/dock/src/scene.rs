@@ -1168,7 +1168,17 @@ impl Scene {
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
         let children = content.Children()?;
-        let indicator_size = (4.0 * scale).round();
+        // Place running indicator dots centered inside the band between icon bottom and rim stroke,
+        // scaling cleanly even when the Dock compresses on portrait or dense displays.
+        let icon_pad = layout
+            .slots
+            .iter()
+            .find(|s| s.kind == ItemKind::Icon)
+            .map_or(9.0 * scale, |s| (layout.height - s.rect.height) * 0.5);
+        let rim_inset = stroke * 1.25;
+        let dot_band = (icon_pad - rim_inset).max(2.0);
+        let indicator_size = (3.8 * scale).clamp(2.2, (dot_band * 0.68).max(2.2));
+        let indicator_y = layout.height - rim_inset - (dot_band + indicator_size) * 0.5;
         let dot = c.CreateEllipseGeometry()?;
         dot.SetCenter(v2(indicator_size / 2.0, indicator_size / 2.0))?;
         dot.SetRadius(v2(indicator_size / 2.0, indicator_size / 2.0))?;
@@ -1243,7 +1253,7 @@ impl Scene {
             stroke,
             label_gap: 8.0 * scale,
             indicator_size,
-            indicator_y: layout.height - indicator_size - (2.0 * scale).round(),
+            indicator_y,
             frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
             outline,
             rim_geometry,

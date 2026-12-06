@@ -12,6 +12,7 @@ use windows::{
     UI::Composition::CompositionBatchTypes,
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
@@ -22,8 +23,9 @@ use windows::{
             },
         },
     },
-    core::h,
+    core::{BOOL, h},
 };
+use windows_future::AsyncActionCompletedHandler;
 use windows_numerics::{Vector2, Vector3};
 
 use crate::{edge_watch, gfx::Gfx};
@@ -32,7 +34,8 @@ use super::{
     ExitAnimation, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, HIDE_FALLBACK_MS, HIDE_MS,
     ISLAND_HOVER_DELAY_MS, ISLAND_HOVER_TIMER, Island, IslandAction, MenuBar, PANEL_CLOSE_DONE,
     PANEL_CLOSE_FALLBACK_MS, PANEL_CLOSE_MS, PANEL_CLOSE_TIMER, POINTER_CHECK_MS, POINTER_TIMER,
-    REVEAL_MS, VOLUME_HUD_TIMER,
+    REVEAL_COMMIT, REVEAL_COMMIT_TIMEOUT_MS, REVEAL_MS, SLIDE_ANIM_TIMER, SLIDE_TIMER_MS,
+    SlideAnim, VOLUME_HUD_TIMER,
     controls::primary_button_pressed,
     window::{ISLAND_HOOK_WINDOW, hit_zones, outside_click_proc},
 };
@@ -52,6 +55,7 @@ impl MenuBar {
         if !self.auto_hide || self.revealed == inside {
             return Ok(());
         }
+        let was_shown = self.shown();
         let was_hiding = self.hide_until.is_some();
         let animated = self.visible && system::animations_enabled();
         if inside {
@@ -60,22 +64,42 @@ impl MenuBar {
             self.refresh(gfx)?;
         }
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
-        self.exit_animation = None;
+        self.slide_anim = None;
+        // SAFETY: Valid bar window handle; harmless when no timer is armed.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), SLIDE_ANIM_TIMER);
+            let _ = KillTimer(Some(self.hwnd), HIDE_ANIMATION_TIMER);
+        }
         self.revealed = inside;
         self.hide_until = (!inside && animated)
             .then(|| Instant::now() + Duration::from_millis(u64::from(HIDE_FALLBACK_MS)));
+        let from_hidden = inside && !was_hiding && !was_shown;
         if !animated {
-            self.reset_surface()?;
-        } else if inside && !was_hiding {
-            self.park_surface()?;
-        }
-        self.place_inner(!animated)?;
-        if animated && let Err(error) = self.animate_visibility(gfx, inside, inside && !was_hiding)
-        {
-            muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
-            self.hide_until = None;
-            self.reset_surface()?;
-            self.place()?;
+            self.set_cloaked(false);
+            if inside {
+                self.reset_surface()?;
+            } else {
+                self.park_surface()?;
+            }
+            self.place_inner(true)?;
+        } else {
+            if from_hidden {
+                self.park_surface()?;
+                self.set_cloaked(true);
+            }
+            self.place_inner(false)?;
+            if let Err(error) = self.animate_visibility(gfx, inside, from_hidden) {
+                muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
+                self.hide_until = None;
+                self.slide_anim = None;
+                self.set_cloaked(false);
+                if inside {
+                    self.reset_surface()?;
+                } else {
+                    self.park_surface()?;
+                }
+                self.place()?;
+            }
         }
         if inside {
             let mut track = TRACKMOUSEEVENT {
@@ -94,93 +118,178 @@ impl MenuBar {
         (self.bounds.bottom - self.bounds.top) as f32
     }
 
+    pub fn is_animating(&self) -> bool {
+        self.slide_anim.is_some() || self.mirrors.iter().any(MenuBar::is_animating)
+    }
+
+    pub(super) fn set_cloaked(&mut self, cloaked: bool) {
+        if self.cloaked == cloaked {
+            return;
+        }
+        let flag = BOOL::from(cloaked);
+        // SAFETY: `self.hwnd` is a valid top-level window owned by the UI thread.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_CLOAK,
+                (&raw const flag).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+        self.cloaked = cloaked;
+    }
+
+    fn apply_slide_frame(&mut self, progress: f32) -> Result<()> {
+        let clamped = progress.clamp(0.0, 1.0);
+        self.slide_progress = clamped;
+        let offset_y = -self.reveal_lift() * (1.0 - clamped);
+        self.surface.SetOffset(Vector3::new(0.0, offset_y, 0.0))?;
+        self.surface.SetOpacity(clamped)?;
+        Ok(())
+    }
+
     pub(super) fn animate_visibility(
         &mut self,
         gfx: &Gfx,
         shown: bool,
-        from_parked: bool,
+        from_hidden: bool,
     ) -> Result<()> {
-        let c = &gfx.compositor;
-        let ease = if shown {
-            c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?
+        let from = if from_hidden {
+            0.0
         } else {
-            c.CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(0.85, 1.0))?
+            self.slide_progress
         };
-        let duration = TimeSpan {
-            Duration: i64::from(if shown { REVEAL_MS } else { HIDE_MS }) * 10_000,
-        };
-        let slide = c.CreateScalarKeyFrameAnimation()?;
-        slide.SetDuration(duration)?;
-        if from_parked {
-            slide.InsertKeyFrame(0.0, -self.reveal_lift())?;
-        } else {
-            slide.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
-        }
-        slide.InsertKeyFrameWithEasingFunction(
-            1.0,
-            if shown { 0.0 } else { -self.reveal_lift() },
-            &ease,
-        )?;
-        let fade = c.CreateScalarKeyFrameAnimation()?;
-        fade.SetDuration(duration)?;
-        if from_parked {
-            fade.InsertKeyFrame(0.0, 0.0)?;
-        } else {
-            fade.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
-        }
-        fade.InsertKeyFrameWithEasingFunction(1.0, if shown { 1.0 } else { 0.0 }, &ease)?;
-        let batch = (!shown)
-            .then(|| c.CreateScopedBatch(CompositionBatchTypes::Animation))
-            .transpose()?;
-        let started = (|| -> Result<()> {
-            self.surface.StartAnimation(h!("Offset.Y"), &slide)?;
-            self.surface.StartAnimation(h!("Opacity"), &fade)?;
-            Ok(())
-        })();
-        if let Some(batch) = batch {
-            let window = self.hwnd.0 as isize;
+        let to = if shown { 1.0 } else { 0.0 };
+        let full_ms = if shown { REVEAL_MS } else { HIDE_MS } as f32;
+        let span = (to - from).abs();
+        let ms = (full_ms * span).max(16.0).round() as u64;
+        let now = Instant::now();
+        let waiting_commit = shown && from_hidden;
+        self.slide_anim = Some(SlideAnim {
+            from,
+            to,
+            started: now,
+            duration: Duration::from_millis(ms),
+            waiting_commit,
+            commit_requested_at: now,
+        });
+        self.apply_slide_frame(from)?;
+        if waiting_commit {
+            let raw_hwnd = self.hwnd.0 as isize;
             let epoch = self.animation_epoch;
-            let completed = batch.Completed(&TypedEventHandler::new(move |_, _| {
-                // SAFETY: Only scalar state is posted back to the UI thread.
-                // A cancelled transition's already queued reply is ignored.
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(window as *mut _)),
-                        HIDE_ANIMATION_DONE,
-                        WPARAM(epoch),
-                        LPARAM(0),
-                    );
-                }
-                Ok(())
-            }));
-            // Register before ending the scope. End it even on failure so
-            // unrelated later animations cannot become part of this exit.
-            let ended = batch.End();
-            started?;
-            ended?;
-            let completed = completed?;
-            self.exit_animation = Some(ExitAnimation { batch, completed });
-        } else {
-            started?;
+            if let Ok(action) = gfx.compositor.RequestCommitAsync() {
+                let handler = AsyncActionCompletedHandler::new(move |_, _| {
+                    // SAFETY: Only scalar state is posted to the bar HWND on commit.
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(raw_hwnd as *mut _)),
+                            REVEAL_COMMIT,
+                            WPARAM(epoch),
+                            LPARAM(0),
+                        );
+                    }
+                    Ok(())
+                });
+                let _ = action.SetCompleted(&handler);
+            }
+        }
+        // SAFETY: Valid bar window handle; timers serve as backup for modal loops or tests.
+        unsafe {
+            SetTimer(Some(self.hwnd), SLIDE_ANIM_TIMER, SLIDE_TIMER_MS, None);
         }
         Ok(())
     }
 
-    pub(super) fn park_surface(&self) -> Result<()> {
-        self.surface.StopAnimation(h!("Offset.Y"))?;
-        self.surface.StopAnimation(h!("Opacity"))?;
-        self.surface
-            .SetOffset(Vector3::new(0.0, -self.reveal_lift(), 0.0))?;
-        self.surface.SetOpacity(0.0)?;
+    pub fn on_reveal_commit(&mut self, epoch: usize) -> Result<()> {
+        if epoch != self.animation_epoch {
+            return Ok(());
+        }
+        if let Some(anim) = &mut self.slide_anim
+            && anim.waiting_commit
+        {
+            anim.waiting_commit = false;
+            anim.started = Instant::now();
+            self.set_cloaked(false);
+            let _ = self.step_animation()?;
+            return Ok(());
+        }
+        if self.cloaked && self.shown() {
+            self.set_cloaked(false);
+        }
         Ok(())
     }
 
-    pub(super) fn reset_surface(&self) -> Result<()> {
+    pub fn step_animation(&mut self) -> Result<bool> {
+        let mut active = false;
+        for mirror in &mut self.mirrors {
+            active |= mirror.step_animation()?;
+        }
+        let Some(mut anim) = self.slide_anim.take() else {
+            return Ok(active);
+        };
+        if anim.waiting_commit {
+            if anim.commit_requested_at.elapsed() >= Duration::from_millis(REVEAL_COMMIT_TIMEOUT_MS)
+            {
+                anim.waiting_commit = false;
+                anim.started = Instant::now();
+                self.set_cloaked(false);
+            } else {
+                self.slide_anim = Some(anim);
+                return Ok(true);
+            }
+        }
+        let elapsed = anim.started.elapsed().as_secs_f32();
+        let total = anim.duration.as_secs_f32().max(0.001);
+        let raw = (elapsed / total).clamp(0.0, 1.0);
+        let eased = if anim.to > anim.from {
+            1.0 - (1.0 - raw).powi(3)
+        } else if raw < 0.5 {
+            4.0 * raw * raw * raw
+        } else {
+            1.0 - (-2.0 * raw + 2.0).powi(3) / 2.0
+        };
+        let progress = anim.from + (anim.to - anim.from) * eased;
+        self.apply_slide_frame(progress)?;
+        if raw < 1.0 {
+            self.slide_anim = Some(anim);
+            return Ok(true);
+        }
+        // SAFETY: Valid bar window handle; animation reached 1.0.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), SLIDE_ANIM_TIMER);
+        }
+        if anim.to >= 1.0 {
+            self.set_cloaked(false);
+            self.reset_surface()?;
+            if !self.auto_hide && !self.covered {
+                self.place()?;
+            }
+        } else {
+            let raw_hwnd = self.hwnd.0 as isize;
+            let epoch = self.animation_epoch;
+            // SAFETY: Valid bar window handle; notifies completion handler cleanly.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw_hwnd as *mut _)),
+                    HIDE_ANIMATION_DONE,
+                    WPARAM(epoch),
+                    LPARAM(0),
+                );
+            }
+        }
+        Ok(active)
+    }
+
+    pub(super) fn park_surface(&mut self) -> Result<()> {
         self.surface.StopAnimation(h!("Offset.Y"))?;
         self.surface.StopAnimation(h!("Opacity"))?;
-        self.surface.SetOffset(Vector3::new(0.0, 0.0, 0.0))?;
-        self.surface.SetOpacity(1.0)?;
-        Ok(())
+        self.apply_slide_frame(0.0)
+    }
+
+    pub(super) fn reset_surface(&mut self) -> Result<()> {
+        self.surface.StopAnimation(h!("Offset.Y"))?;
+        self.surface.StopAnimation(h!("Opacity"))?;
+        self.apply_slide_frame(1.0)
     }
 
     pub fn finish_hide(&mut self, gfx: &Gfx, completed_epoch: Option<usize>) -> Result<()> {
@@ -210,7 +319,12 @@ impl MenuBar {
         }
         if completed_epoch.is_some() || now >= deadline {
             self.hide_until = None;
-            self.exit_animation = None;
+            self.slide_anim = None;
+            self.set_cloaked(false);
+            // SAFETY: Valid bar window handle.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SLIDE_ANIM_TIMER);
+            }
         }
         self.place()
     }
@@ -567,37 +681,54 @@ impl MenuBar {
         let hidden = self.auto_hide && !self.revealed;
         if !self.visible || !self.auto_hide {
             self.hide_until = None;
-            self.exit_animation = None;
+            if !self.visible {
+                self.slide_anim = None;
+            }
         }
+        let slide_animating = self.slide_anim.is_some();
         let on_screen = self.visible && (!hidden || self.hide_until.is_some());
         if let Some(monitor) = &self.accessories {
             monitor.set_visible(on_screen && !hidden);
         }
         self.sync_monitor(self.visible && !hidden);
         if !on_screen {
+            self.animation_epoch = self.animation_epoch.wrapping_add(1);
+            self.slide_anim = None;
+            self.set_cloaked(false);
+            // SAFETY: Valid bar window handle.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), SLIDE_ANIM_TIMER);
+            }
             // Keep the hidden tree transparent. Restoring opacity here races
             // HWND hiding and flashes its last opaque frame on the next show.
             self.park_surface()?;
-        } else if !self.auto_hide && reset_if_steady {
+        } else if !self.auto_hide && reset_if_steady && !slide_animating {
+            self.set_cloaked(false);
             self.reset_surface()?;
         }
         // Reserve top clearance only while the bar actually shows and `reserves()`
         // is true; while hidden, free the strip and restore windows to full height.
+        // While revealing via `slide_anim`, defer Explorer `ABM_SETPOS` until settled
+        // so synchronous shell RPC never stalls Frame 0.
         let reserving = self.reserves();
         let strip = if reserving { bar_height } else { 0 };
-        if let Some(appbar) = &mut self.appbar {
+        if (!slide_animating || !reserving)
+            && let Some(appbar) = &mut self.appbar
+        {
             appbar.reserve(Edge::Top, bounds, strip);
         }
         let prev_reserving = self.was_reserving;
         let first_sync = !self.clearance_synced;
-        self.was_reserving = reserving;
-        self.clearance_synced = true;
-        if !prev_reserving && reserving && (self.hide_setting || self.smart) {
-            self.pushed_windows = muelle_shell::tracker::push_windows_below(bounds);
-        } else if !reserving
-            && (prev_reserving || (first_sync && (self.hide_setting || self.smart)))
-        {
-            muelle_shell::tracker::restore_windows_above(bounds, &mut self.pushed_windows);
+        if !slide_animating || !reserving {
+            self.was_reserving = reserving;
+            self.clearance_synced = true;
+            if !prev_reserving && reserving && (self.hide_setting || self.smart) {
+                self.pushed_windows = muelle_shell::tracker::push_windows_below(bounds);
+            } else if !reserving
+                && (prev_reserving || (first_sync && (self.hide_setting || self.smart)))
+            {
+                muelle_shell::tracker::restore_windows_above(bounds, &mut self.pushed_windows);
+            }
         }
         // Hidden, the bar keeps no window on screen, not even a thin strip:
         // a strip along the top edge took the clicks meant for the close

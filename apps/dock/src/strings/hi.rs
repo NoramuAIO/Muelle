@@ -54,6 +54,7 @@ pub(super) const TEXT: Strings = Strings {
     notif_dnd_sub: "सूचना केंद्र में बैनर छिपे हैं",
     notif_settings: "सूचना सेटिंग्स",
     notif_empty: "कोई सूचना नहीं",
+    toast_now: "अभी",
     focus_mins: "मिनट",
     focus_start: "फ़ोकस",
     focus_pause: "रोकें",

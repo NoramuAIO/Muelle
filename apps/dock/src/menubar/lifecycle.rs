@@ -131,8 +131,12 @@ impl MenuBar {
         // Our compositor owns the transition; do not combine it with DWM's
         // native show/hide effect, which can present a cached opaque frame.
         system::set_window_transitions(hwnd.0 as isize, false);
+        let stage_root = gfx.compositor.CreateContainerVisual()?;
+        let clip_geo = gfx.compositor.CreateRectangleGeometry()?;
+        stage_root.SetClip(&gfx.compositor.CreateGeometricClipWithGeometry(&clip_geo)?)?;
         let surface = gfx.compositor.CreateContainerVisual()?;
-        target.SetRoot(&surface)?;
+        stage_root.Children()?.InsertAtTop(&surface)?;
+        target.SetRoot(&stage_root)?;
         let mut bar = Self {
             accessories: None,
             accessories_enabled: false,
@@ -142,7 +146,12 @@ impl MenuBar {
             monitor_widths: (0.0, [0.0; 2]),
             hwnd,
             _target: target,
+            stage_root,
+            clip_geo,
             surface,
+            slide_progress: 1.0,
+            slide_anim: None,
+            cloaked: false,
             appbar: AppBar::register(hwnd, APPBAR_CALLBACK),
             app_name: String::new(),
             look: None,
@@ -160,7 +169,6 @@ impl MenuBar {
             pushed_windows: Vec::new(),
             hide_until: None,
             animation_epoch: 0,
-            exit_animation: None,
             bounds: RECT::default(),
             status: Status {
                 bluetooth_on: false,
@@ -609,12 +617,14 @@ impl MenuBar {
         self.revealed = false;
         self.hide_until = None;
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
-        self.exit_animation = None;
+        self.slide_anim = None;
         if animated {
             self.park_surface()?;
+            self.set_cloaked(true);
             self.place_inner(false)?;
             if let Err(error) = self.animate_visibility(gfx, true, true) {
                 muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
+                self.set_cloaked(false);
                 self.reset_surface()?;
                 self.place()?;
             }
@@ -760,7 +770,7 @@ impl Drop for MenuBar {
         self.privacy_watch = None;
         self.bluetooth = None;
         self.accessories = None;
-        self.exit_animation = None;
+        self.slide_anim = None;
         self.media = None;
         let _ = ISLAND_HOOK_WINDOW.compare_exchange(
             self.hwnd.0 as isize,

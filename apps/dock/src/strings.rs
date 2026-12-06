@@ -72,6 +72,7 @@ pub struct Strings {
     pub notif_dnd_sub: &'static str,
     pub notif_settings: &'static str,
     pub notif_empty: &'static str,
+    pub toast_now: &'static str,
     pub focus_mins: &'static str,
     pub focus_start: &'static str,
     pub focus_pause: &'static str,

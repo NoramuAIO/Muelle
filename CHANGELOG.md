@@ -74,6 +74,11 @@ copia la sección de la versión que se publica a la release de GitHub.
   retained slider resets, and upgraded Muelle toast notifications with live
   WAL-fingerprint detection, `<![CDATA[...]]>` XML parsing, wrapped multi-line
   bodies, and app/thumbnail icons.
+- Fixed Weather Forecast popup self-capture dismissal on click (`WM_CAPTURECHANGED`),
+  portrait/narrow monitor Dock & Start menu overflow clamping with clean
+  running-dot indicator clearance, localized `"Now"` and `ms-resource:` UWP
+  toast strings, and smooth DWM-synced Menu Bar slide/fade reveal and hide
+  animations over a clipped Composition stage.
 
 ### Español
 
@@ -142,6 +147,11 @@ copia la sección de la versión que se publica a la release de GitHub.
   los parpadeos en la barra superior y sus deslizadores, y mejoradas las
   notificaciones de Muelle con detección en vivo sobre WAL, análisis XML
   `<![CDATA[...]]>`, texto multilínea y miniaturas de aplicación.
+- Corregido el cierre del popup del clima al hacer clic dentro (`WM_CAPTURECHANGED`),
+  el desbordamiento y espaciado de puntos activos en monitores verticales para
+  el Dock y el menú Inicio, la localización de `"Now"` y recursos UWP
+  `ms-resource:` en notificaciones, y la animación fluida sincronizada con DWM
+  para mostrar y ocultar la barra superior.
 
 ## [0.1.31]
 

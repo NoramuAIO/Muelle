@@ -276,7 +276,7 @@ fn format_toast_time(arrival_unix: i64) -> String {
     }
     let now_unix = chrono::Utc::now().timestamp();
     if (now_unix - arrival_unix).abs() < 90 {
-        return "Now".to_owned();
+        return crate::strings::text().toast_now.to_owned();
     }
     DateTime::from_timestamp(arrival_unix, 0)
         .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())

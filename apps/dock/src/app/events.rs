@@ -332,6 +332,10 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::IslandHover => {}
                 MirrorEvent::FinishHide(epoch) => bar.finish_hide(&gfx, epoch)?,
                 MirrorEvent::FinishPanelClose(epoch) => bar.finish_panel_close(&gfx, epoch)?,
+                MirrorEvent::RevealCommit(epoch) => bar.on_reveal_commit(epoch)?,
+                MirrorEvent::SlideTick => {
+                    bar.step_animation()?;
+                }
                 MirrorEvent::Scroll(point, delta) => used = bar.scroll_at(&gfx, point, delta)?,
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
                 MirrorEvent::VolumeHudTick => bar.volume_hud_tick(&gfx)?,
@@ -612,6 +616,23 @@ pub fn menu_bar_check_pointer() {
 pub fn menu_bar_finish_hide(completed_epoch: Option<usize>) {
     with_app("ocultar barra superior", |app| match &mut app.menubar {
         Some(bar) => bar.finish_hide(&app.gfx, completed_epoch),
+        None => Ok(()),
+    });
+}
+
+pub fn menu_bar_reveal_commit(epoch: usize) {
+    with_app("mostrar barra superior", |app| match &mut app.menubar {
+        Some(bar) => bar.on_reveal_commit(epoch),
+        None => Ok(()),
+    });
+}
+
+pub fn menu_bar_slide_tick() {
+    with_app("animar barra superior", |app| match &mut app.menubar {
+        Some(bar) => {
+            bar.step_animation()?;
+            Ok(())
+        }
         None => Ok(()),
     });
 }

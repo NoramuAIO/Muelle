@@ -441,10 +441,13 @@ impl MenuBar {
         {
             self.cancel_progress();
         }
-        self.surface.SetSize(Vector2 {
+        let stage_size = Vector2 {
             X: width,
             Y: visual_height,
-        })?;
+        };
+        self.stage_root.SetSize(stage_size)?;
+        self.clip_geo.SetSize(stage_size)?;
+        self.surface.SetSize(stage_size)?;
         let contents = self.surface.Children()?;
         contents.RemoveAll()?;
         contents.InsertAtTop(&root)?;

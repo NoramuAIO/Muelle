@@ -649,6 +649,9 @@ impl App {
         }) {
             self.focus_switch = None;
         }
+        if let Some(bar) = &mut self.menubar {
+            bar.step_animation()?;
+        }
         self.render()?;
         Ok(restore.map(|hwnd| Outside::Activate(vec![hwnd])))
     }
@@ -741,5 +744,9 @@ impl App {
             || !self.bounces.is_empty()
             || !self.flights.is_empty()
             || self.moving_since.is_some()
+            || self
+                .menubar
+                .as_ref()
+                .is_some_and(crate::menubar::MenuBar::is_animating)
     }
 }

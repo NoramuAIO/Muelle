@@ -48,8 +48,9 @@ use std::{
 use windows::{
     Foundation::TimeSpan,
     UI::Composition::{
-        CompositionBrush, CompositionScopedBatch, CompositionSurfaceBrush, Compositor,
-        ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+        CompositionBrush, CompositionRectangleGeometry, CompositionScopedBatch,
+        CompositionSurfaceBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget,
+        SpriteVisual,
     },
     Win32::{
         Foundation::{HWND, POINT, RECT},
@@ -142,11 +143,15 @@ const CLOCK_TIMER: usize = 1;
 const POINTER_TIMER: usize = 2;
 const POINTER_CHECK_MS: u32 = 100;
 const HIDE_ANIMATION_TIMER: usize = 3;
+const SLIDE_ANIM_TIMER: usize = 12;
+const SLIDE_TIMER_MS: u32 = 15;
 const REVEAL_MS: u32 = 260;
 const HIDE_MS: u32 = 210;
-// Recovery only; normal completion comes from the compositor, not this timer.
+const REVEAL_COMMIT_TIMEOUT_MS: u64 = 90;
+// Recovery only; normal completion comes from `step_animation`, not this timer.
 const HIDE_FALLBACK_MS: u32 = HIDE_MS + 250;
 const HIDE_ANIMATION_DONE: u32 = WM_APP + 29;
+const REVEAL_COMMIT: u32 = WM_APP + 38;
 const ISLAND_SINGLE_WIDTH: f32 = 145.0;
 const ISLAND_EXPANDED_WIDTH: f32 = 440.0;
 const ISLAND_ROW_HEIGHT: f32 = 118.0;
@@ -458,6 +463,16 @@ struct ExitAnimation {
     completed: i64,
 }
 
+#[derive(Clone, Debug)]
+struct SlideAnim {
+    from: f32,
+    to: f32,
+    started: Instant,
+    duration: Duration,
+    waiting_commit: bool,
+    commit_requested_at: Instant,
+}
+
 /// Only these retained visuals move during a volume gesture. Album artwork,
 /// track labels and the rest of the menu bar keep their existing visual tree.
 struct VolumeControls {
@@ -665,8 +680,14 @@ pub struct MenuBar {
     monitor_widths: (f32, [f32; 2]),
     hwnd: HWND,
     _target: DesktopWindowTarget,
+    /// Clipped root stage that crops the sliding `surface` cleanly at `y = 0`.
+    stage_root: ContainerVisual,
+    clip_geo: CompositionRectangleGeometry,
     /// Stable parent: content refreshes must not restart reveal animations.
     surface: ContainerVisual,
+    slide_progress: f32,
+    slide_anim: Option<SlideAnim>,
+    cloaked: bool,
     appbar: Option<AppBar>,
     app_name: String,
     look: Option<Look>,
@@ -698,7 +719,6 @@ pub struct MenuBar {
     pushed_windows: Vec<muelle_shell::tracker::PushedWindow>,
     hide_until: Option<Instant>,
     animation_epoch: usize,
-    exit_animation: Option<ExitAnimation>,
     /// Where the full bar goes on screen.
     bounds: RECT,
     status: Status,
@@ -804,6 +824,8 @@ pub enum MirrorEvent {
     IslandHover,
     FinishHide(Option<usize>),
     FinishPanelClose(Option<usize>),
+    RevealCommit(usize),
+    SlideTick,
     Scroll(POINT, i16),
     VolumeFlush,
     VolumeHudTick,

@@ -285,22 +285,27 @@ impl StartLayout {
         let dock_gap = px(DOCK_GAP) as i32;
         let margin = px(EDGE_MARGIN) as i32;
 
+        let avail_w = (screen.right - screen.left - 2 * margin).max(240);
         let max_w = match edge {
-            DockEdge::Bottom => (screen.right - screen.left - 2 * margin).max(320),
-            DockEdge::Left => (screen.right - dock_rect.right - dock_gap - margin).max(320),
-            DockEdge::Right => (dock_rect.left - dock_gap - screen.left - margin).max(320),
+            DockEdge::Bottom => avail_w,
+            DockEdge::Left => {
+                (screen.right - dock_rect.right - dock_gap - margin).clamp(240, avail_w)
+            }
+            DockEdge::Right => {
+                (dock_rect.left - dock_gap - screen.left - margin).clamp(240, avail_w)
+            }
         };
         let top_limit = screen.top + top_inset + margin;
         let max_h = match edge {
-            DockEdge::Bottom => (dock_rect.top - dock_gap - top_limit).max(280),
-            DockEdge::Left | DockEdge::Right => (screen.bottom - margin - top_limit).max(280),
+            DockEdge::Bottom => (dock_rect.top - dock_gap - top_limit).max(240),
+            DockEdge::Left | DockEdge::Right => (screen.bottom - margin - top_limit).max(240),
         };
-        let ratio_cap = (((screen.bottom - screen.top - top_inset - 2 * margin).max(280) as f32)
+        let ratio_cap = (((screen.bottom - screen.top - top_inset - 2 * margin).max(240) as f32)
             * cfg.panel_max_height_ratio.clamp(0.5, 0.92))
         .round() as i32;
 
         let width = (px(scaled_w) as i32).min(max_w);
-        let height = (px(target_h) as i32).min(max_h).min(ratio_cap.max(280));
+        let height = (px(target_h) as i32).min(max_h).min(ratio_cap.max(240));
         let left = match edge {
             DockEdge::Bottom => (screen.left + (screen.right - screen.left - width) / 2).clamp(
                 screen.left + margin,

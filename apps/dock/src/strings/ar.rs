@@ -54,6 +54,7 @@ pub(super) const TEXT: Strings = Strings {
     notif_dnd_sub: "تم إخفاء الإشعارات في المركز",
     notif_settings: "إعدادات الإشعارات",
     notif_empty: "لا توجد إشعارات",
+    toast_now: "الآن",
     focus_mins: "دقيقة",
     focus_start: "تركيز",
     focus_pause: "إيقاف مؤقت",

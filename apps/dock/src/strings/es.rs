@@ -54,6 +54,7 @@ pub(super) const TEXT: Strings = Strings {
     notif_dnd_sub: "Notificaciones ocultas en el centro",
     notif_settings: "Configuración de notificaciones",
     notif_empty: "Sin notificaciones",
+    toast_now: "Ahora",
     focus_mins: "min",
     focus_start: "Enfoque",
     focus_pause: "Pausar",

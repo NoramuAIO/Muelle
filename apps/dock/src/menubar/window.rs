@@ -23,9 +23,10 @@ use super::{
     ACCESSORIES_CHANGED, AUDIO_CHANGED, AUDIO_TICK, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
     DISMISS_ISLAND, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, ISLAND_HOVER_TIMER, MEDIA_CHANGED,
     MONITOR_TIMER, MUSIC_FOCUS_LOST, MirrorEvent, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER,
-    POINTER_TIMER, PROGRESS_TIMER, REGISTRY_CHANGED, SPI_SETWORKAREA, STATUS_CHANGED, TICK,
-    TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED,
-    VOLUME_CAPTURE_LOST, VOLUME_HUD_TIMER, VOLUME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    POINTER_TIMER, PROGRESS_TIMER, REGISTRY_CHANGED, REVEAL_COMMIT, SLIDE_ANIM_TIMER,
+    SPI_SETWORKAREA, STATUS_CHANGED, TICK, TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED,
+    TRAY_REGISTRY_CHANGED, USAGE_CHANGED, VOLUME_CAPTURE_LOST, VOLUME_HUD_TIMER, VOLUME_TIMER,
+    WM_MOUSELEAVE, WM_POWERBROADCAST,
 };
 
 /// Where a bar's window takes the pointer and where its popup's hook sees a
@@ -141,10 +142,12 @@ pub(super) unsafe extern "system" fn mirror_proc(
         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => MirrorEvent::IslandHover,
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => MirrorEvent::FinishPanelClose(None),
         WM_TIMER if w.0 == HIDE_ANIMATION_TIMER => MirrorEvent::FinishHide(None),
+        WM_TIMER if w.0 == SLIDE_ANIM_TIMER => MirrorEvent::SlideTick,
         WM_TIMER if w.0 == VOLUME_TIMER => MirrorEvent::VolumeFlush,
         WM_TIMER if w.0 == VOLUME_HUD_TIMER => MirrorEvent::VolumeHudTick,
         WM_TIMER if w.0 == PROGRESS_TIMER => MirrorEvent::ProgressTick,
         HIDE_ANIMATION_DONE => MirrorEvent::FinishHide(Some(w.0)),
+        REVEAL_COMMIT => MirrorEvent::RevealCommit(w.0),
         PANEL_CLOSE_DONE => MirrorEvent::FinishPanelClose(Some(w.0)),
         DISMISS_ISLAND => MirrorEvent::Dismiss,
         WM_CAPTURECHANGED => {
@@ -251,7 +254,9 @@ pub(super) unsafe extern "system" fn bar_proc(
             }
         }
         WM_TIMER if w.0 == HIDE_ANIMATION_TIMER => app::menu_bar_finish_hide(None),
+        WM_TIMER if w.0 == SLIDE_ANIM_TIMER => app::menu_bar_slide_tick(),
         HIDE_ANIMATION_DONE => app::menu_bar_finish_hide(Some(w.0)),
+        REVEAL_COMMIT => app::menu_bar_reveal_commit(w.0),
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => app::menu_bar_finish_panel_close(None),
         PANEL_CLOSE_DONE => app::menu_bar_finish_panel_close(Some(w.0)),
         DISMISS_ISLAND => app::menu_bar_dismiss_island(),

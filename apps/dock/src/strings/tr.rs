@@ -54,6 +54,7 @@ pub(super) const TEXT: Strings = Strings {
     notif_dnd_sub: "Bildirim Merkezi'nde başlıklar gizlenir",
     notif_settings: "Bildirim ayarları",
     notif_empty: "Bildirim yok",
+    toast_now: "Şimdi",
     focus_mins: "dk",
     focus_start: "Odaklan",
     focus_pause: "Duraklat",

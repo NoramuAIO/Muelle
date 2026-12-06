@@ -54,6 +54,7 @@ pub(super) const TEXT: Strings = Strings {
     notif_dnd_sub: "通知中心横幅已隐藏",
     notif_settings: "通知设置",
     notif_empty: "没有通知",
+    toast_now: "现在",
     focus_mins: "分钟",
     focus_start: "专注",
     focus_pause: "暂停",

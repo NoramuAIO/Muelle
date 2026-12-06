@@ -545,7 +545,7 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
         let side = height * 0.84;
         let icon_x = width - side - 7.0 * u;
         let degrees_x = (icon_x - 62.0 * u).max(width - 110.0 * u);
-        let text_width = (degrees_x - 18.0 * u).max(1.0);
+        let text_width = (degrees_x - 21.0 * u).max(1.0);
         label(
             gfx,
             &root,

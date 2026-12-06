@@ -20,7 +20,7 @@ use layout::{Hit, Layout};
 use muelle_config::Language;
 use muelle_core::frame::DockEdge;
 use muelle_shell::system::animations_enabled;
-use std::sync::OnceLock;
+use std::{cell::Cell, sync::OnceLock};
 use windows::{
     Foundation::TimeSpan,
     UI::Composition::Desktop::DesktopWindowTarget,
@@ -42,6 +42,20 @@ const PREVIOUS_DAY: isize = -3;
 const NEXT_HOURS: isize = -4;
 const PREVIOUS_HOURS: isize = -5;
 const TODAY: isize = -6;
+const CANCEL_PRESS: isize = -7;
+
+thread_local! {
+    static RELEASING_CAPTURE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn release_self_capture() {
+    RELEASING_CAPTURE.with(|flag| flag.set(true));
+    // SAFETY: Paired on UI thread to prevent `WM_CAPTURECHANGED` from dismissing clicks inside Weather.
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    RELEASING_CAPTURE.with(|flag| flag.set(false));
+}
 
 pub enum Action {
     Close,
@@ -324,6 +338,10 @@ impl Popup {
         if event == CLOSE {
             return Some(Action::Close);
         }
+        if event == CANCEL_PRESS {
+            self.pressed = None;
+            return None;
+        }
         let hit = match event {
             NEXT_DAY | PREVIOUS_DAY => {
                 if !self.context.has_data {
@@ -408,7 +426,7 @@ impl Drop for Popup {
         let _ = self.target.Close();
         unsafe {
             if GetCapture() == self.hwnd {
-                let _ = ReleaseCapture();
+                release_self_capture();
             }
             // Escape restores the previous app; an external focus change wins.
             if GetForegroundWindow() == self.hwnd {
@@ -482,7 +500,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             return LRESULT(0);
         }
         WM_ACTIVATE if w.0 & 0xffff == WA_INACTIVE as usize => post(hwnd, CLOSE),
-        WM_CAPTURECHANGED if l.0 != hwnd.0 as isize => post(hwnd, CLOSE),
+        WM_CAPTURECHANGED => {
+            if l.0 != hwnd.0 as isize && !RELEASING_CAPTURE.with(Cell::get) {
+                post(hwnd, CANCEL_PRESS);
+            }
+            return LRESULT(0);
+        }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
             let mut rect = RECT::default();
             unsafe {
@@ -499,10 +522,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            unsafe {
-                if GetCapture() == hwnd {
-                    let _ = ReleaseCapture();
-                }
+            if unsafe { GetCapture() == hwnd } {
+                release_self_capture();
             }
             if point.x >= 0 && point.y >= 0 {
                 post(hwnd, l.0 as u32 as isize);
