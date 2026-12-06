@@ -146,6 +146,15 @@ fn parses_cdata_and_local_logo_images_cleanly() {
 fn resolves_and_humanizes_ms_resource_uris_without_touching_plain_text() {
     assert_eq!(resolve_ms_resource("Normal title", None), "Normal title");
     assert_eq!(
+        resolve_ms_resource("Zamanlayıcı (2)", None),
+        "Zamanlayıcı (2)"
+    );
+    assert_eq!(
+        resolve_ms_resource("Süreölçerler yalnızca uyanıkken", None),
+        "Süreölçerler yalnızca uyanıkken"
+    );
+    assert_eq!(resolve_ms_resource("🖼 👑👑👑👑", None), "🖼 👑👑👑👑");
+    assert_eq!(
         resolve_ms_resource("ms-resource:TimerDoneText", None),
         "Timer Done Text"
     );

@@ -797,8 +797,10 @@ pub(crate) fn strip_apps_folder(id: &str) -> Option<&str> {
         .or_else(|| id.strip_prefix("shell:appsfolder\\"))
         .or_else(|| {
             let prefix = "shell:appsfolder\\";
-            (id.len() >= prefix.len() && id[..prefix.len()].eq_ignore_ascii_case(prefix))
-                .then(|| &id[prefix.len()..])
+            id.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+                .then(|| id.get(prefix.len()..))
+                .flatten()
         })
 }
 

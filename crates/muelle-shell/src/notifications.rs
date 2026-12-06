@@ -477,14 +477,21 @@ pub fn read_from_db_path(source: &Path) -> Vec<NotificationItem> {
     items
 }
 
+fn strip_ms_resource_prefix(text: &str) -> Option<&str> {
+    const PREFIX: &str = "ms-resource:";
+    let prefix = text.get(..PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    text.get(PREFIX.len()..)
+}
+
 /// Resolves UWP `ms-resource:` strings using the sender package's PRI table,
 /// falling back cleanly to a readable humanized label if offline or unresolved.
 #[must_use]
 pub fn resolve_ms_resource(text: &str, package_full_name: Option<&str>) -> String {
     let trimmed = text.trim();
-    if trimmed.len() < "ms-resource:".len()
-        || !trimmed[.."ms-resource:".len()].eq_ignore_ascii_case("ms-resource:")
-    {
+    if strip_ms_resource_prefix(trimmed).is_none() {
         return text.to_owned();
     }
     if let Some(full_name) = package_full_name.filter(|s| !s.is_empty()) {
@@ -557,7 +564,9 @@ fn query_package_full_name(package_family: &str) -> Option<String> {
 
 fn ms_resource_indirect_candidates(package_full_name: &str, uri: &str) -> Vec<String> {
     let pkg_name = package_full_name.split('_').next().unwrap_or("");
-    let rest = &uri["ms-resource:".len()..];
+    let Some(rest) = strip_ms_resource_prefix(uri) else {
+        return Vec::new();
+    };
     let mut candidates = Vec::with_capacity(4);
     if let Some(after_slashes) = rest.strip_prefix("//") {
         if let Some(rel) = after_slashes.strip_prefix('/') {
@@ -610,7 +619,8 @@ fn load_indirect_string(indirect: &str) -> Option<String> {
 }
 
 fn humanize_ms_resource_key(uri: &str) -> String {
-    let key = uri["ms-resource:".len()..]
+    let key = strip_ms_resource_prefix(uri)
+        .unwrap_or(uri)
         .rsplit(['/', ':'])
         .find(|seg| !seg.is_empty())
         .unwrap_or(uri);

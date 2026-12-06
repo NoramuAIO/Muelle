@@ -203,8 +203,11 @@ impl SessionInfo {
 fn strip_apps_folder(raw: &str) -> &str {
     const PREFIX: &str = "shell:appsfolder\\";
     let trimmed = raw.trim();
-    if trimmed.len() >= PREFIX.len() && trimmed[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
-        &trimmed[PREFIX.len()..]
+    if trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+    {
+        trimmed.get(PREFIX.len()..).unwrap_or(trimmed)
     } else {
         trimmed
     }
