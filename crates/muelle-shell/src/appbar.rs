@@ -94,7 +94,9 @@ fn granted(edge: Edge, got: RECT, wanted: RECT) -> bool {
 
 pub struct AppBar {
     hwnd: HWND,
-    reserved: Option<RECT>,
+    callback: u32,
+    registered: bool,
+    reserved: Option<(Edge, RECT)>,
 }
 
 impl AppBar {
@@ -118,20 +120,57 @@ impl AppBar {
         let registered = unsafe { SHAppBarMessage(ABM_NEW, &mut data) } != 0;
         registered.then_some(Self {
             hwnd,
+            callback,
+            registered: true,
             reserved: None,
         })
+    }
+
+    fn remove_from_shell(&mut self) {
+        if !self.registered {
+            self.reserved = None;
+            return;
+        }
+        let mut data = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            ..Default::default()
+        };
+        // SAFETY: `data` has its size initialized and remains valid for the synchronous call.
+        unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
+        self.registered = false;
+        self.reserved = None;
     }
 
     /// Reserves a strip `thickness` pixels deep along `edge` of monitor
     /// `screen`. Calls the system only when the strip changes because each
     /// reservation triggers a settings-change notification; repeating it would
-    /// create a loop.
+    /// create a loop. Zero/non-positive `thickness` unregisters any active AppBar
+    /// reservation cleanly so Explorer immediately releases the work area.
     pub fn reserve(&mut self, edge: Edge, screen: RECT, thickness: i32) {
-        let wanted = strip(edge, screen, thickness);
-        if self.reserved == Some(wanted)
-            && (thickness <= 0 || work_area_clear(edge, screen, wanted))
-        {
+        if thickness <= 0 {
+            self.remove_from_shell();
             return;
+        }
+        let wanted = strip(edge, screen, thickness);
+        if self.reserved == Some((edge, wanted)) && work_area_clear(edge, screen, wanted) {
+            return;
+        }
+        if self.reserved.is_some_and(|(old_edge, _)| old_edge != edge) {
+            self.remove_from_shell();
+        }
+        if !self.registered {
+            let mut reg = APPBARDATA {
+                cbSize: size_of::<APPBARDATA>() as u32,
+                hWnd: self.hwnd,
+                uCallbackMessage: self.callback,
+                ..Default::default()
+            };
+            // SAFETY: `reg` has its size initialized and remains valid for the synchronous call.
+            self.registered = unsafe { SHAppBarMessage(ABM_NEW, &mut reg) } != 0;
+            if !self.registered {
+                return;
+            }
         }
 
         let mut data = APPBARDATA {
@@ -156,19 +195,13 @@ impl AppBar {
         }
         // Treat the reservation as complete only if the system granted the
         // requested area; otherwise, retry on the next call.
-        self.reserved = granted(edge, data.rc, wanted).then_some(wanted);
+        self.reserved = granted(edge, data.rc, wanted).then_some((edge, wanted));
     }
 }
 
 impl Drop for AppBar {
     fn drop(&mut self) {
-        let mut data = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: self.hwnd,
-            ..Default::default()
-        };
-        // SAFETY: `data` has its size initialized and remains valid for the synchronous call.
-        unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
+        self.remove_from_shell();
     }
 }
 

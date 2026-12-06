@@ -66,8 +66,9 @@ use windows::{
                 DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
                 DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-                DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-                DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+                DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_WORD,
+                DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
+                IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
             },
             Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
         },
@@ -1136,7 +1137,28 @@ impl Gfx {
         ink: Ink,
         max_width: f32,
     ) -> Result<LabelBrush> {
-        self.draw_text_brush(text, scale, font_size, bold, ink, Some(max_width))
+        self.draw_text_brush(text, scale, font_size, bold, ink, Some((max_width, None)))
+    }
+
+    /// Multi-line wrapped text bounded by physical `(max_width, max_height)` with word ellipsis.
+    pub fn text_brush_wrapped(
+        &self,
+        text: &str,
+        scale: f32,
+        font_size: f32,
+        bold: bool,
+        ink: Ink,
+        max_bounds: (f32, f32),
+    ) -> Result<LabelBrush> {
+        let (max_width, max_height) = max_bounds;
+        self.draw_text_brush(
+            text,
+            scale,
+            font_size,
+            bold,
+            ink,
+            Some((max_width, Some(max_height))),
+        )
     }
 
     fn draw_text_brush(
@@ -1146,17 +1168,20 @@ impl Gfx {
         font_size: f32,
         bold: bool,
         ink: Ink,
-        fitted: Option<f32>,
+        bounds: Option<(f32, Option<f32>)>,
     ) -> Result<LabelBrush> {
         let mut utf16: Vec<u16> = text.encode_utf16().collect();
-        if fitted.is_some() {
+        if let Some((_, None)) = bounds {
             for unit in &mut utf16 {
                 if matches!(*unit, 9..=13 | 0x85 | 0x2028 | 0x2029) {
                     *unit = u16::from(b' ');
                 }
             }
         }
-        let max_width = fitted.map_or(4096.0, |width| width.floor().max(1.0));
+        let max_width = bounds.map_or(4096.0, |(width, _)| width.floor().max(1.0));
+        let max_height = bounds
+            .and_then(|(_, h)| h)
+            .map_or(256.0, |h| h.floor().max(1.0));
         let weight = if bold {
             DWRITE_FONT_WEIGHT_SEMI_BOLD
         } else {
@@ -1176,28 +1201,46 @@ impl Gfx {
             set_text_direction(&format, text)?;
             let layout = self
                 .dwrite
-                .CreateTextLayout(&utf16, &format, max_width, 256.0)?;
-            if fitted.is_some() {
-                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
-                layout.SetTrimming(
-                    &DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        ..Default::default()
-                    },
-                    &ellipsis,
-                )?;
+                .CreateTextLayout(&utf16, &format, max_width, max_height)?;
+            match bounds {
+                Some((_, None)) => {
+                    layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                    let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
+                    layout.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &ellipsis,
+                    )?;
+                }
+                Some((_, Some(_))) => {
+                    layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                    let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
+                    layout.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_WORD,
+                            ..Default::default()
+                        },
+                        &ellipsis,
+                    )?;
+                }
+                None => {}
             }
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
             (layout, metrics)
         };
         let (width, height) = (
-            fitted.map_or_else(
+            bounds.map_or_else(
                 || metrics.width.ceil().max(1.0),
                 |_| metrics.width.ceil().clamp(1.0, max_width),
             ),
-            metrics.height.ceil().max(1.0),
+            if let Some((_, Some(mh))) = bounds {
+                metrics.height.ceil().clamp(1.0, mh)
+            } else {
+                metrics.height.ceil().max(1.0)
+            },
         );
         let brush = self.draw(width as u32, height as u32, |dc| {
             // SAFETY: The brush and layout live for the drawing call.

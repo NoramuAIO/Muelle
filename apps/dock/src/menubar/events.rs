@@ -117,6 +117,7 @@ impl MenuBar {
                         .or(self.pending_volume)
                         .unwrap_or(volume.percent),
                 )?;
+                self.last_volume_scale = controls.scale_y;
             }
             if let Some(look) = &mut self.look {
                 look.status.volume = volume;

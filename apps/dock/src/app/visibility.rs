@@ -571,10 +571,9 @@ impl App {
             {
                 let thickness = match edge {
                     muelle_shell::appbar::Edge::Bottom => strip_rect.bottom - strip_rect.top,
-                    muelle_shell::appbar::Edge::Left | muelle_shell::appbar::Edge::Right => {
-                        strip_rect.right - strip_rect.left
-                    }
-                    muelle_shell::appbar::Edge::Top => 0,
+                    muelle_shell::appbar::Edge::Left
+                    | muelle_shell::appbar::Edge::Right
+                    | muelle_shell::appbar::Edge::Top => 0,
                 };
                 appbar.reserve(edge, strip_screen, thickness);
             }

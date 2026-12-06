@@ -28,7 +28,6 @@ use windows::{
     },
     core::{BOOL, Interface, w},
 };
-use windows_numerics::Vector3;
 
 use crate::{
     accessories, bluetooth, edge_watch, gfx::Gfx, media, tray, usage::Monitor as UsageMonitor,
@@ -193,7 +192,9 @@ impl MenuBar {
             volume_wheel_accum: 0,
             volume_hud_open: false,
             volume_controls: None,
+            last_volume_scale: None,
             progress_controls: None,
+            last_progress: None,
             progress_timer: false,
             usage_scroll: 0.0,
             usage_viewport: None,
@@ -598,22 +599,28 @@ impl MenuBar {
             return self.hover(gfx, false);
         }
         let was_hidden = self.auto_hide && !self.revealed;
+        let animated = was_hidden && self.visible && system::animations_enabled();
+        if animated {
+            // Prepare updated bar visuals while still parked/hidden so the reveal
+            // animation is never interrupted or rebuilt mid-flight.
+            self.refresh(gfx)?;
+        }
         self.auto_hide = false;
         self.revealed = false;
         self.hide_until = None;
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
         self.exit_animation = None;
-        self.place()?;
-        if was_hidden && self.visible && system::animations_enabled() {
-            // `place` showed it in its final state; slide it in from there.
-            self.surface
-                .SetOffset(Vector3::new(0.0, -self.reveal_lift(), 0.0))?;
-            self.surface.SetOpacity(0.0)?;
+        if animated {
+            self.park_surface()?;
+            self.place_inner(false)?;
             if let Err(error) = self.animate_visibility(gfx, true, true) {
                 muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
                 self.reset_surface()?;
+                self.place()?;
             }
+            return Ok(());
         }
+        self.place()?;
         // Content is not refreshed while hidden.
         self.refresh(gfx)
     }

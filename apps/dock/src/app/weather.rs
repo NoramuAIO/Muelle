@@ -590,7 +590,12 @@ impl App {
             self.weather.hover_zoom.omega =
                 (4200.0 / self.detailed.dock.weather_hover_ms.max(40) as f32).clamp(8.0, 80.0);
             self.weather.hover_zoom.target = if event == 1 {
-                self.detailed.dock.weather_hover_scale.clamp(1.0, 1.25)
+                let cap = if card.key.placement.edge.is_vertical() {
+                    1.06
+                } else {
+                    1.08
+                };
+                self.detailed.dock.weather_hover_scale.clamp(1.0, cap)
             } else {
                 1.0
             };

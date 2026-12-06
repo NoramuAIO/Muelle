@@ -520,9 +520,10 @@ impl ProgressControls {
             cur_frac
         };
         let prev = self.fraction.replace(cur_frac);
+        let animated = system::animations_enabled();
         if let Some(prev) = prev
-            && (target_frac - prev).abs() >= 0.0005
-            && system::animations_enabled()
+            && (target_frac - prev).abs() >= 0.00005
+            && animated
         {
             let big_jump = (cur_frac - prev).abs() > 0.05 || !advancing;
             let ms = if big_jump { 150 } else { 255 };
@@ -540,6 +541,17 @@ impl ProgressControls {
             }
         } else {
             self.fill.SetScale(Vector3::new(cur_frac, 1.0, 1.0))?;
+            if prev.is_none() && advancing && animated && (target_frac - cur_frac).abs() >= 0.00005
+            {
+                let _ = animate_scalar(
+                    &self.compositor,
+                    &self.fill,
+                    h!("Scale.X"),
+                    target_frac,
+                    255,
+                    true,
+                );
+            }
         }
         for (visual, cached, seconds, right) in [
             (
@@ -722,7 +734,9 @@ pub struct MenuBar {
     volume_wheel_accum: i32,
     volume_hud_open: bool,
     volume_controls: Option<VolumeControls>,
+    last_volume_scale: Option<f32>,
     progress_controls: Option<ProgressControls>,
+    last_progress: Option<(media::Track, f32)>,
     progress_timer: bool,
     usage_scroll: f32,
     usage_viewport: Option<UsageViewport>,

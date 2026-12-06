@@ -427,7 +427,7 @@ pub fn keep_below_tracked(hwnd: isize, strip: RECT) -> Option<PushedWindow> {
 /// right after an AppBar work-area reservation change) drops below `strip.bottom` so its top bar
 /// and window controls stay visible below the Menu Bar.
 pub fn keep_maximized_below(hwnd: isize, strip: RECT) {
-    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSENDCHANGING, SWP_NOZORDER, WS_CHILD};
     let window = HWND(hwnd as *mut _);
     // SAFETY: Read-only window state queries on a validated HWND.
     unsafe {
@@ -454,7 +454,8 @@ pub fn keep_maximized_below(hwnd: isize, strip: RECT) {
     }
     let width = whole.right - whole.left;
     let height = (whole.bottom - whole.top - drop).max(200);
-    // SAFETY: Repositions maximized window below top strip without activating or restacking.
+    // SAFETY: Repositions maximized window below top strip without activating, restacking,
+    // or triggering WM_WINDOWPOSCHANGING (which custom-titlebar Chromium/Electron apps use to snap back).
     unsafe {
         let _ = SetWindowPos(
             window,
@@ -463,7 +464,7 @@ pub fn keep_maximized_below(hwnd: isize, strip: RECT) {
             whole.top + drop,
             width,
             height,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING,
         );
     }
 }
@@ -645,15 +646,18 @@ fn dock_clearance_adjustment(
     }
 }
 
-/// Ensures a maximized (or full-work-area borderless) window does not remain
-/// extended behind an Always-Visible Dock strip along `edge` of `dock_screen`.
+/// Ensures a maximized (or work-area-filling / edge-snapped) window does not
+/// remain extended behind an Always-Visible Dock strip along `edge` of `dock_screen`.
 pub fn keep_maximized_clear_of_dock(
     hwnd: isize,
     edge: crate::appbar::Edge,
     strip: RECT,
     dock_screen: RECT,
 ) {
-    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo, SWP_NOMOVE, SWP_NOSENDCHANGING,
+        SWP_NOZORDER, WS_CHILD,
+    };
     let window = HWND(hwnd as *mut _);
     // SAFETY: Read-only window state queries on a validated HWND.
     let (zoomed, has_frame_or_caption) = unsafe {
@@ -664,6 +668,14 @@ pub fn keep_maximized_clear_of_dock(
         if style & WS_CHILD.0 != 0 {
             return;
         }
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = GetWindowThreadProcessId(window, None);
+        if GetGUIThreadInfo(thread, &mut gui).is_ok() && gui.flags.contains(GUI_INMOVESIZE) {
+            return;
+        }
         (
             IsZoomed(window).as_bool(),
             style & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0,
@@ -672,7 +684,7 @@ pub fn keep_maximized_clear_of_dock(
     let Some(visible) = visible_rect(hwnd) else {
         return;
     };
-    let Some((monitor, _work)) = monitor_rects_for(window) else {
+    let Some((monitor, work)) = monitor_rects_for(window) else {
         return;
     };
     if monitor != dock_screen
@@ -680,26 +692,32 @@ pub fn keep_maximized_clear_of_dock(
     {
         return;
     }
-    let fills_monitor_strip = !zoomed
+    let work_h = (work.bottom - work.top).max(1);
+    let tall_enough = visible.bottom - visible.top >= work_h * 3 / 5;
+    let covers_work_edge = !zoomed
+        && tall_enough
         && match edge {
             crate::appbar::Edge::Bottom => {
-                visible.left <= monitor.left + 8
-                    && visible.right >= monitor.right - 8
-                    && visible.bottom >= monitor.bottom - 2
+                visible.right > strip.left
+                    && visible.left < strip.right
+                    && visible.bottom > strip.top
+                    && (visible.bottom >= work.bottom - 16 || visible.bottom >= monitor.bottom - 56)
             }
             crate::appbar::Edge::Left => {
-                visible.top <= monitor.top + 48
-                    && visible.bottom >= monitor.bottom - 8
-                    && visible.left <= monitor.left + 2
+                visible.bottom > strip.top
+                    && visible.top < strip.bottom
+                    && visible.left < strip.right
+                    && (visible.left <= work.left + 16 || visible.left <= monitor.left + 16)
             }
             crate::appbar::Edge::Right => {
-                visible.top <= monitor.top + 48
-                    && visible.bottom >= monitor.bottom - 8
-                    && visible.right >= monitor.right - 2
+                visible.bottom > strip.top
+                    && visible.top < strip.bottom
+                    && visible.right > strip.left
+                    && (visible.right >= work.right - 16 || visible.right >= monitor.right - 16)
             }
             crate::appbar::Edge::Top => false,
         };
-    if !zoomed && !fills_monitor_strip {
+    if !zoomed && !covers_work_edge {
         return;
     }
     let Some((whole, _)) = screen_rect(hwnd) else {
@@ -708,17 +726,18 @@ pub fn keep_maximized_clear_of_dock(
     let Some((x, y, w, h)) = dock_clearance_adjustment(edge, whole, visible, strip) else {
         return;
     };
+    // Preserve `(x, y)` on Bottom/Right cuts so simultaneous Menu Bar top-drop offsets stay intact,
+    // and pass `SWP_NOSENDCHANGING` so Electron/Chromium/UWP windows keep the bounded size.
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING;
+    if matches!(
+        edge,
+        crate::appbar::Edge::Bottom | crate::appbar::Edge::Right
+    ) {
+        flags |= SWP_NOMOVE;
+    }
     // SAFETY: Clamps maximized window clear of Always-Visible Dock without activating or restacking.
     unsafe {
-        let _ = SetWindowPos(
-            window,
-            None,
-            x,
-            y,
-            w,
-            h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-        );
+        let _ = SetWindowPos(window, None, x, y, w, h, flags);
     }
 }
 

@@ -253,13 +253,24 @@ impl Data {
         // Paging reuses the same five-day snapshot, never the network. Bound
         // both iteration and output even if a caller supplies a bogus page.
         let include_now = !view.future && !stale && !offline;
-        let eligible = || {
+        let max_future_hours = if include_now { 23 } else { 24 };
+        let eligible: Vec<&muelle_weather::Hour> = if !view.future {
+            // Today always shows the rolling upcoming 24h window so late-night opens
+            // still fill all 6 columns across midnight rather than shrinking to 2-3 cards.
+            forecast
+                .hours
+                .iter()
+                .filter(|h| h.time > now)
+                .take(max_future_hours)
+                .collect()
+        } else {
             forecast
                 .hours
                 .iter()
                 .filter(|h| h.time > now && calendar_day(h.time) == selected_calendar)
+                .collect()
         };
-        let total = eligible().count() + usize::from(include_now);
+        let total = eligible.len() + usize::from(include_now);
         let requested_page = if selection.day == selected_time {
             selection.page
         } else {
@@ -280,7 +291,9 @@ impl Data {
                 glyph: view.glyph,
             });
         }
-        for hour in eligible()
+        for hour in eligible
+            .iter()
+            .copied()
             .skip((page * 6).saturating_sub(usize::from(include_now)))
             .take(6 - view.hours.len())
         {
@@ -312,17 +325,15 @@ impl Data {
                 view.degrees.clone_from(&hour.degrees);
                 view.condition = hour.condition;
                 view.glyph = hour.glyph;
+                let hour_day = calendar_day(stamp);
                 view.title = format!(
                     "{} · {} · {}",
                     title,
-                    selected.map_or_else(
-                        || p.today.into(),
-                        |d| if calendar_day(d.time) == today {
-                            p.today.into()
-                        } else {
-                            time(d.time, true)
-                        }
-                    ),
+                    if hour_day == today {
+                        p.today.into()
+                    } else {
+                        time(stamp, true)
+                    },
                     hour.label
                 );
                 if let Some(source) = forecast.hours.iter().find(|h| h.time == stamp) {
@@ -703,6 +714,39 @@ mod tests {
         assert_ne!(clock.hour(a), "—");
         assert_ne!(clock.format(a, true, -4 * 3600), "—");
         assert!(datetime(i64::MAX).is_none());
+        Ok(())
+    }
+    #[test]
+    fn today_late_night_shows_full_six_hours_across_midnight() -> Result<()> {
+        let mut forecast = muelle_weather::decode(include_bytes!(
+            "../../../../../crates/muelle-weather/tests/forecast.json"
+        ))?;
+        let today = forecast.days[0].time;
+        // 22:00 on day 0: only 23:00 remains on calendar day 0, yet the popup must fill all 6 cards.
+        let now = today + 22 * 3600;
+        forecast.current.time = now;
+        forecast.hours = (0..48)
+            .map(|h| muelle_weather::Hour {
+                time: today + h * 3600,
+                temperature_c: (10 + h % 8) as f32,
+                feels_like_c: Some(9.0),
+                wind_kmh: Some(12.0),
+                condition: muelle_weather::Condition::PartlyCloudy,
+                precipitation_percent: Some(10),
+                is_day: Some((6..18).contains(&(h % 24))),
+            })
+            .collect();
+        let data = Data::new(
+            Some(&forecast),
+            Language::En,
+            now,
+            Status {
+                has_location: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(data.hours.len(), 6);
+        assert!(data.next_hours && !data.previous_hours);
         Ok(())
     }
 }

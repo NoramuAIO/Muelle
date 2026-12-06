@@ -341,8 +341,22 @@ impl MenuBar {
         }
 
         self.island_hits.clear();
-        self.volume_controls = None;
-        self.progress_controls = None;
+        if let Some(prev) = self.volume_controls.take().and_then(|c| c.scale_y) {
+            self.last_volume_scale = Some(prev);
+        }
+        if !matches!(look.panel, Some(Island::Volume | Island::Music))
+            || look.status.volume.is_none()
+        {
+            self.last_volume_scale = None;
+        }
+        if let Some(prev) = self.progress_controls.take().and_then(|c| c.fraction)
+            && let Some(old_track) = self.look.as_ref().and_then(|old| old.track.as_ref())
+        {
+            self.last_progress = Some((old_track.clone(), prev));
+        }
+        if look.panel != Some(Island::Music) || look.track.is_none() {
+            self.last_progress = None;
+        }
         self.usage_viewport = None;
         self.panel_visual = None;
         self.triggers_span = Span::default();

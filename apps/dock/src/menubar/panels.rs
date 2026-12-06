@@ -459,15 +459,20 @@ impl MenuBar {
                 label.height,
             )?;
             value.SetOpacity(0.8)?;
+            let initial_scale = self.last_volume_scale;
+            if let Some(prev) = initial_scale {
+                fill.SetScale(Vector3::new(1.0, prev, 1.0))?;
+            }
             let mut controls = VolumeControls {
                 compositor: c.clone(),
                 fill,
                 value,
                 geometry,
                 label_percent: percent,
-                scale_y: None,
+                scale_y: initial_scale,
             };
             controls.move_to(percent)?;
+            self.last_volume_scale = controls.scale_y;
             self.volume_controls = Some(controls);
             self.island_hits.push(geometry.hit(
                 (geometry.width - px(28.0)) / 2.0,
@@ -570,6 +575,14 @@ impl MenuBar {
         )?;
         elapsed.SetOpacity(0.6)?;
         total.SetOpacity(0.6)?;
+        let initial_frac = self
+            .last_progress
+            .as_ref()
+            .filter(|(prev_track, _)| track.same_seek_target(prev_track))
+            .map(|(_, frac)| *frac);
+        if let Some(prev) = initial_frac {
+            fill.SetScale(Vector3::new(prev, 1.0, 1.0))?;
+        }
         let mut controls = ProgressControls {
             compositor: c.clone(),
             fill,
@@ -577,11 +590,14 @@ impl MenuBar {
             total,
             geometry,
             width,
-            fraction: None,
+            fraction: initial_frac,
             elapsed_seconds: None,
             total_seconds: None,
         };
         controls.paint(gfx, timeline, Instant::now())?;
+        if let Some(frac) = controls.fraction {
+            self.last_progress = Some((track.clone(), frac));
+        }
         self.progress_controls = Some(controls);
         Ok(())
     }

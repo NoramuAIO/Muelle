@@ -1,6 +1,10 @@
 //! Custom frosted glass Muelle notification toast banners + live Windows DB watcher.
 
 use std::{
+    collections::HashSet,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,8 +14,10 @@ use std::{
 };
 
 use anyhow::Result;
+use chrono::{DateTime, Local};
 use muelle_shell::{
     apps,
+    icons::{self, IconImage},
     notifications::{self, NotificationItem},
     system::{self, accent_color, primary_monitor},
 };
@@ -49,7 +55,7 @@ use windows_numerics::{Vector2, Vector3};
 use crate::{
     appearance::Look,
     cursor::{HoverCursor, handle_set_cursor, set_zones},
-    gfx::{Gfx, Ink},
+    gfx::{Gfx, Ink, LabelBrush},
     scene::Theme,
     start_menu::{
         ACTION_CLOSE, ACTION_PRESS_FLAG, DecodedEvent, add_rounded_box, add_sprite, contains,
@@ -61,14 +67,60 @@ pub(crate) const TOAST_ARRIVED: u32 = WM_APP + 142;
 pub(crate) const POPUP_EVENT: u32 = WM_APP + 143;
 pub(crate) const TICK_TIMER: usize = 144;
 
-const TOAST_WIDTH: f32 = 344.0;
-const CARD_MIN_H: f32 = 82.0;
+const TOAST_WIDTH: f32 = 360.0;
+const CARD_MIN_H: f32 = 74.0;
+const CARD_MAX_H: f32 = 146.0;
 const CARD_GAP: f32 = 10.0;
 const SCREEN_MARGIN: f32 = 14.0;
 const MAX_VISIBLE: usize = 3;
 const LIFETIME: Duration = Duration::from_secs(6);
+const MAX_SEEN_IDS: usize = 128;
 
-/// Event-driven watcher over `%LOCALAPPDATA%\Microsoft\Windows\Notifications`.
+#[derive(Default, PartialEq, Eq)]
+struct DbWalFingerprint {
+    db_len: u64,
+    db_change_counter: [u8; 4],
+    wal_len: u64,
+    wal_head: [u8; 32],
+    wal_tail: [u8; 32],
+}
+
+fn read_db_wal_fingerprint(dir: &Path) -> DbWalFingerprint {
+    let mut fp = DbWalFingerprint::default();
+    if let Ok(mut db) = File::open(dir.join("wpndatabase.db")) {
+        fp.db_len = db.metadata().map(|m| m.len()).unwrap_or(0);
+        if fp.db_len >= 28 && db.seek(SeekFrom::Start(24)).is_ok() {
+            let _ = db.read_exact(&mut fp.db_change_counter);
+        }
+    }
+    if let Ok(mut wal) = File::open(dir.join("wpndatabase.db-wal")) {
+        fp.wal_len = wal.metadata().map(|m| m.len()).unwrap_or(0);
+        let head_n = fp.wal_len.min(32) as usize;
+        if head_n > 0 {
+            let _ = wal.read_exact(&mut fp.wal_head[..head_n]);
+        }
+        if fp.wal_len > 32 && wal.seek(SeekFrom::Start(fp.wal_len - 32)).is_ok() {
+            let _ = wal.read_exact(&mut fp.wal_tail);
+        }
+    }
+    fp
+}
+
+fn warm_app_icons(items: &[NotificationItem]) {
+    for item in items {
+        if item.app_id.is_empty() {
+            continue;
+        }
+        let query = if item.app_id.contains('!') {
+            format!("shell:AppsFolder\\{}", item.app_id)
+        } else {
+            item.app_id.clone()
+        };
+        let _ = apps::load_app_icon_cached(&query, 48);
+    }
+}
+
+/// Event-driven + WAL-fingerprint watcher over `%LOCALAPPDATA%\Microsoft\Windows\Notifications`.
 pub struct ToastWatch {
     stopped: Arc<AtomicBool>,
 }
@@ -88,6 +140,8 @@ impl ToastWatch {
                 let initial = notifications::load_recent();
                 let mut last_id = initial.iter().map(|n| n.id).max().unwrap_or(0);
                 let mut last_arrival = initial.iter().map(|n| n.arrival_unix).max().unwrap_or(0);
+                let mut seen: HashSet<i64> = initial.iter().map(|n| n.id).collect();
+                let mut last_fp = read_db_wal_fingerprint(&dir);
 
                 // SAFETY: Valid folder path held across `FindFirstChangeNotificationW`.
                 let handle = unsafe {
@@ -101,43 +155,58 @@ impl ToastWatch {
                     return;
                 };
                 while !stop_flag.load(Ordering::Acquire) {
-                    // SAFETY: Bounded 1-second wait so shutdown exits promptly with 0% idle CPU.
-                    let wait = unsafe { WaitForSingleObject(handle, 1_000) };
+                    // Bounded wait catches both directory change events and open SQLite WAL
+                    // appends that bypass NTFS directory mtime notifications.
+                    // SAFETY: Valid notification handle for this thread's watch loop.
+                    let wait = unsafe { WaitForSingleObject(handle, 350) };
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    if wait.0 == 0 {
-                        // Coalesce burst SQLite WAL writes slightly before snapshot read.
-                        thread::sleep(Duration::from_millis(80));
-                        let latest = notifications::load_recent();
-                        let mut fresh: Vec<NotificationItem> = latest
-                            .into_iter()
-                            .filter(|item| item.id > last_id || item.arrival_unix > last_arrival)
-                            .collect();
-                        if !fresh.is_empty() {
-                            fresh.sort_by_key(|i| i.id);
-                            if let Some(top) = fresh.last() {
-                                last_id = last_id.max(top.id);
-                                last_arrival = last_arrival.max(top.arrival_unix);
-                            }
-                            let ptr = Box::into_raw(Box::new(fresh));
-                            // SAFETY: Ownership transfers to UI message handler (`take_arrived`).
-                            unsafe {
-                                if PostMessageW(
-                                    Some(HWND(target_hwnd as *mut _)),
-                                    TOAST_ARRIVED,
-                                    WPARAM(0),
-                                    LPARAM(ptr as isize),
-                                )
-                                .is_err()
-                                {
-                                    drop(Box::from_raw(ptr));
-                                }
-                            }
-                        }
+                    let signaled = wait.0 == 0;
+                    if signaled {
+                        thread::sleep(Duration::from_millis(70));
                         // SAFETY: Re-arm directory change notification handle.
                         unsafe {
                             let _ = FindNextChangeNotification(handle);
+                        }
+                    }
+                    let fp = read_db_wal_fingerprint(&dir);
+                    if !signaled && fp == last_fp {
+                        continue;
+                    }
+                    last_fp = fp;
+                    let latest = notifications::load_recent();
+                    let mut fresh: Vec<NotificationItem> = latest
+                        .into_iter()
+                        .filter(|item| {
+                            !seen.contains(&item.id)
+                                && (item.id > last_id || item.arrival_unix > last_arrival)
+                        })
+                        .collect();
+                    if !fresh.is_empty() {
+                        fresh.sort_by_key(|i| i.id);
+                        if seen.len() > MAX_SEEN_IDS {
+                            seen.retain(|&id| id >= last_id.saturating_sub(40));
+                        }
+                        for item in &fresh {
+                            seen.insert(item.id);
+                            last_id = last_id.max(item.id);
+                            last_arrival = last_arrival.max(item.arrival_unix);
+                        }
+                        warm_app_icons(&fresh);
+                        let ptr = Box::into_raw(Box::new(fresh));
+                        // SAFETY: Ownership transfers to UI message handler (`take_arrived`).
+                        unsafe {
+                            if PostMessageW(
+                                Some(HWND(target_hwnd as *mut _)),
+                                TOAST_ARRIVED,
+                                WPARAM(0),
+                                LPARAM(ptr as isize),
+                            )
+                            .is_err()
+                            {
+                                drop(Box::from_raw(ptr));
+                            }
                         }
                     }
                 }
@@ -193,6 +262,91 @@ pub struct ToastOverlay {
     pressed_empty: bool,
 }
 
+struct PreparedToast {
+    app_brush: LabelBrush,
+    title_brush: LabelBrush,
+    body_brush: Option<LabelBrush>,
+    icon: Option<IconImage>,
+    card_h: i32,
+}
+
+fn format_toast_time(arrival_unix: i64) -> String {
+    if arrival_unix <= 0 {
+        return String::new();
+    }
+    let now_unix = chrono::Utc::now().timestamp();
+    if (now_unix - arrival_unix).abs() < 90 {
+        return "Now".to_owned();
+    }
+    DateTime::from_timestamp(arrival_unix, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn load_toast_visual_icon(item: &NotificationItem, side: u32) -> Option<IconImage> {
+    if let Some(path) = item.image_path.as_deref()
+        && let Some(img) = icons::load_file_image(Path::new(path), side)
+    {
+        return Some(img);
+    }
+    if item.app_id.is_empty() {
+        return None;
+    }
+    if item.app_id.contains('!') {
+        let aumid = format!("shell:AppsFolder\\{}", item.app_id);
+        if let Some(img) =
+            apps::cached_app_icon(&aumid, side).or_else(|| apps::load_app_icon_cached(&aumid, side))
+        {
+            return Some(img);
+        }
+    }
+    apps::cached_app_icon(&item.app_id, side)
+        .or_else(|| apps::load_app_icon_cached(&item.app_id, side))
+}
+
+fn prepare_card(
+    gfx: &Gfx,
+    scale: f32,
+    card_width: f32,
+    ink: Ink,
+    item: &NotificationItem,
+) -> Result<PreparedToast> {
+    let px = |v: f32| (v * scale).round();
+    let icon_side = px(38.0).max(24.0) as u32;
+    let text_left = px(14.0) + icon_side as f32 + px(12.0);
+    let text_w = (card_width - text_left - px(14.0)).max(80.0);
+    let header_w = (text_w - px(26.0)).max(60.0);
+
+    let time = format_toast_time(item.arrival_unix);
+    let header = if time.is_empty() {
+        item.app_name.clone()
+    } else {
+        format!("{} · {time}", item.app_name)
+    };
+    let app_brush = gfx.text_brush_fitted(&header, scale, 10.5, true, ink, header_w)?;
+    let title_brush =
+        gfx.text_brush_wrapped(&item.title, scale, 12.5, true, ink, (text_w, px(38.0)))?;
+    let body_trimmed = item.body.trim();
+    let body_brush = if body_trimmed.is_empty() {
+        None
+    } else {
+        Some(gfx.text_brush_wrapped(body_trimmed, scale, 11.5, false, ink, (text_w, px(54.0)))?)
+    };
+    let mut content_h = px(28.0) + title_brush.height + px(12.0);
+    if let Some(body) = &body_brush {
+        content_h += px(3.0) + body.height;
+    }
+    let card_h = content_h.clamp(px(CARD_MIN_H), px(CARD_MAX_H)).round() as i32;
+    let icon = load_toast_visual_icon(item, icon_side);
+    Ok(PreparedToast {
+        app_brush,
+        title_brush,
+        body_brush,
+        icon,
+        card_h,
+    })
+}
+
 impl ToastOverlay {
     pub fn push(
         existing: Option<Self>,
@@ -221,10 +375,16 @@ impl ToastOverlay {
             return Ok(None);
         }
 
-        let card_h = px(CARD_MIN_H) as i32;
-        let gap = px(CARD_GAP) as i32;
+        let theme = Theme::for_popup_look(look);
+        let ink = if theme.light { Ink::Dark } else { Ink::Light };
         let width = px(TOAST_WIDTH) as i32;
-        let height = live.len() as i32 * card_h + (live.len() as i32 - 1).max(0) * gap;
+        let gap = px(CARD_GAP) as i32;
+        let prepared: Vec<PreparedToast> = live
+            .iter()
+            .map(|item| prepare_card(gfx, scale, width as f32, ink, item))
+            .collect::<Result<_>>()?;
+        let height: i32 = prepared.iter().map(|p| p.card_h).sum::<i32>()
+            + (prepared.len() as i32 - 1).max(0) * gap;
         let margin = px(SCREEN_MARGIN) as i32;
         let left = (mon.screen.right - margin - width).max(mon.screen.left + margin);
         let top = mon.screen.top + top_inset + margin;
@@ -236,18 +396,20 @@ impl ToastOverlay {
         };
 
         let close_side = px(20.0);
+        let mut cy = 0.0f32;
         let toasts: Vec<LiveToast> = live
             .into_iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let cy = i as f32 * (card_h + gap) as f32;
-                let card_rect = rect_f(0.0, cy, width as f32, card_h as f32);
+            .zip(prepared.iter())
+            .map(|(item, prep)| {
+                let card_h = prep.card_h as f32;
+                let card_rect = rect_f(0.0, cy, width as f32, card_h);
                 let close_rect = rect_f(
                     width as f32 - px(10.0) - close_side,
                     cy + px(10.0),
                     close_side,
                     close_side,
                 );
+                cy += card_h + gap as f32;
                 LiveToast {
                     item,
                     card_rect,
@@ -257,6 +419,7 @@ impl ToastOverlay {
             })
             .collect();
 
+        let is_new = existing.is_none();
         let mut overlay = if let Some(mut old) = existing {
             old.scale = scale;
             old.look = look;
@@ -264,17 +427,6 @@ impl ToastOverlay {
             old.toasts = toasts;
             old.pressed = None;
             old.pressed_empty = false;
-            unsafe {
-                let _ = SetWindowPos(
-                    old.hwnd,
-                    Some(HWND_TOPMOST),
-                    bounds.left,
-                    bounds.top,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
             old
         } else {
             let hwnd = create_window(bounds)?;
@@ -294,7 +446,7 @@ impl ToastOverlay {
                     .cast::<ICompositorDesktopInterop>()?
                     .CreateDesktopWindowTarget(hwnd, true)?
             };
-            let ov = Self {
+            Self {
                 hwnd,
                 target,
                 scale,
@@ -303,14 +455,27 @@ impl ToastOverlay {
                 toasts,
                 pressed: None,
                 pressed_empty: false,
-            };
-            unsafe {
-                let _ = ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE);
             }
-            ov
         };
 
-        overlay.rebuild(gfx, true)?;
+        // Compose root visuals BEFORE making the window visible to prevent any white/blank frame flash.
+        overlay.rebuild_prepared(gfx, &prepared, true)?;
+        // SAFETY: Repositions/reveals non-activating topmost overlay on UI thread.
+        unsafe {
+            if is_new {
+                let _ = ShowWindow(overlay.hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = SetWindowPos(
+                    overlay.hwnd,
+                    Some(HWND_TOPMOST),
+                    bounds.left,
+                    bounds.top,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
         crate::cursor::refresh(overlay.hwnd);
         Ok(Some(overlay))
     }
@@ -347,23 +512,32 @@ impl ToastOverlay {
 
     fn relayout(&mut self, gfx: &Gfx) -> Result<()> {
         let px = |v: f32| (v * self.scale).round();
-        let card_h = px(CARD_MIN_H) as i32;
-        let gap = px(CARD_GAP) as i32;
+        let theme = Theme::for_popup_look(self.look);
+        let ink = if theme.light { Ink::Dark } else { Ink::Light };
         let width = self.bounds.right - self.bounds.left;
-        let height =
-            self.toasts.len() as i32 * card_h + (self.toasts.len() as i32 - 1).max(0) * gap;
+        let gap = px(CARD_GAP) as i32;
+        let prepared: Vec<PreparedToast> = self
+            .toasts
+            .iter()
+            .map(|t| prepare_card(gfx, self.scale, width as f32, ink, &t.item))
+            .collect::<Result<_>>()?;
+        let height: i32 = prepared.iter().map(|p| p.card_h).sum::<i32>()
+            + (prepared.len() as i32 - 1).max(0) * gap;
         self.bounds.bottom = self.bounds.top + height;
         let close_side = px(20.0);
-        for (i, toast) in self.toasts.iter_mut().enumerate() {
-            let cy = i as f32 * (card_h + gap) as f32;
-            toast.card_rect = rect_f(0.0, cy, width as f32, card_h as f32);
+        let mut cy = 0.0f32;
+        for (toast, prep) in self.toasts.iter_mut().zip(prepared.iter()) {
+            let card_h = prep.card_h as f32;
+            toast.card_rect = rect_f(0.0, cy, width as f32, card_h);
             toast.close_rect = rect_f(
                 width as f32 - px(10.0) - close_side,
                 cy + px(10.0),
                 close_side,
                 close_side,
             );
+            cy += card_h + gap as f32;
         }
+        self.rebuild_prepared(gfx, &prepared, false)?;
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -375,7 +549,7 @@ impl ToastOverlay {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
-        self.rebuild(gfx, false)
+        Ok(())
     }
 
     fn hit(&self, point: POINT) -> Option<ToastAction> {
@@ -405,7 +579,12 @@ impl ToastOverlay {
         (empty && hit.is_none()).then_some(ToastAction::DismissAll)
     }
 
-    pub fn rebuild(&mut self, gfx: &Gfx, animate_enter: bool) -> Result<()> {
+    fn rebuild_prepared(
+        &mut self,
+        gfx: &Gfx,
+        prepared: &[PreparedToast],
+        animate_enter: bool,
+    ) -> Result<()> {
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
@@ -433,15 +612,15 @@ impl ToastOverlay {
             }
         };
         let accent_bg = Color {
-            A: if theme.light { 36 } else { 48 },
+            A: if theme.light { 38 } else { 52 },
             R: sys_accent[0],
             G: sys_accent[1],
             B: sys_accent[2],
         };
 
         let mut zones = Vec::new();
-        let icon_side = px(22.0).max(16.0) as u32;
-        for toast in &self.toasts {
+        let icon_side = px(38.0).max(24.0) as u32;
+        for (toast, prep) in self.toasts.iter().zip(prepared.iter()) {
             let r = toast.card_rect;
             let cw = (r.right - r.left) as f32;
             let ch = (r.bottom - r.top) as f32;
@@ -453,57 +632,64 @@ impl ToastOverlay {
             })?;
             let cl = card.Children()?;
 
-            let badge = rect_f(px(12.0), px(10.0), icon_side as f32, icon_side as f32);
-            if !toast.item.app_id.is_empty()
-                && let Some(icon) = apps::cached_app_icon(&toast.item.app_id, icon_side)
-                && let Ok(brush) = gfx.icon_brush(&icon, icon_side)
+            let badge_x = px(14.0);
+            let badge_y = px(14.0);
+            if let Some(icon) = &prep.icon
+                && let Ok(brush) = gfx.icon_brush(icon, icon_side)
             {
+                let icon_wrap = c.CreateContainerVisual()?;
+                icon_wrap.SetSize(Vector2::new(icon_side as f32, icon_side as f32))?;
+                icon_wrap.SetOffset(Vector3::new(badge_x, badge_y, 0.0))?;
+                let clip_geo = c.CreateRoundedRectangleGeometry()?;
+                clip_geo.SetSize(Vector2::new(icon_side as f32, icon_side as f32))?;
+                clip_geo.SetCornerRadius(Vector2::new(px(9.0), px(9.0)))?;
+                icon_wrap.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geo)?)?;
+                let icon_layers = icon_wrap.Children()?;
                 add_sprite(
                     c,
-                    &cl,
+                    &icon_layers,
                     &brush,
-                    (badge.left as f32, badge.top as f32),
+                    (0.0, 0.0),
                     (icon_side as f32, icon_side as f32),
                     1.0,
                 )?;
+                cl.InsertAtTop(&icon_wrap)?;
             } else {
-                add_rounded_box(c, &cl, badge, px(6.0), accent_bg)?;
-                let bell = gfx.glyph_brush(&[('\u{EA8F}', 0.85)], self.scale, ink)?;
+                let badge = rect_f(badge_x, badge_y, icon_side as f32, icon_side as f32);
+                add_rounded_box(c, &cl, badge, px(9.0), accent_bg)?;
+                let bell = gfx.glyph_brush(&[('\u{EA8F}', 0.88)], self.scale, ink)?;
                 add_sprite(
                     c,
                     &cl,
                     &bell.brush,
                     (
-                        badge.left as f32 + (icon_side as f32 - bell.width) * 0.5,
-                        badge.top as f32 + (icon_side as f32 - bell.height) * 0.5,
+                        badge_x + (icon_side as f32 - bell.width) * 0.5,
+                        badge_y + (icon_side as f32 - bell.height) * 0.5,
                     ),
                     (bell.width, bell.height),
-                    0.92,
+                    0.94,
                 )?;
             }
 
-            let text_left = px(12.0) + icon_side as f32 + px(8.0);
+            let text_left = badge_x + icon_side as f32 + px(12.0);
             let close_local = rect_f(
                 toast.close_rect.left as f32 - r.left as f32,
                 toast.close_rect.top as f32 - r.top as f32,
                 (toast.close_rect.right - toast.close_rect.left) as f32,
                 (toast.close_rect.bottom - toast.close_rect.top) as f32,
             );
-            let header_w = (close_local.left as f32 - text_left - px(8.0)).max(60.0);
-            let app_brush =
-                gfx.text_brush_fitted(&toast.item.app_name, self.scale, 11.0, true, ink, header_w)?;
             add_sprite(
                 c,
                 &cl,
-                &app_brush.brush,
-                (text_left, px(12.0)),
-                (app_brush.width, app_brush.height),
-                0.78,
+                &prep.app_brush.brush,
+                (text_left, px(11.0)),
+                (prep.app_brush.width, prep.app_brush.height),
+                0.66,
             )?;
 
-            add_rounded_box(c, &cl, close_local, px(10.0), pill_fill)?;
-            let cg = gfx.glyph_brush(&[('\u{E711}', 0.72)], self.scale, ink)?;
             let cside = (close_local.right - close_local.left) as f32;
+            add_rounded_box(c, &cl, close_local, cside * 0.5, pill_fill)?;
+            let cg = gfx.glyph_brush(&[('\u{E711}', 0.72)], self.scale, ink)?;
             add_sprite(
                 c,
                 &cl,
@@ -516,34 +702,24 @@ impl ToastOverlay {
                 0.85,
             )?;
 
-            let title_w = cw - px(24.0);
-            let title_brush =
-                gfx.text_brush_fitted(&toast.item.title, self.scale, 12.5, true, ink, title_w)?;
+            let title_y = px(28.0);
             add_sprite(
                 c,
                 &cl,
-                &title_brush.brush,
-                (px(12.0), px(36.0)),
-                (title_brush.width, title_brush.height),
+                &prep.title_brush.brush,
+                (text_left, title_y),
+                (prep.title_brush.width, prep.title_brush.height),
                 0.98,
             )?;
-            if !toast.item.body.trim().is_empty() {
-                let single_line = toast.item.body.replace('\n', " ");
-                let body_brush = gfx.text_brush_fitted(
-                    single_line.trim(),
-                    self.scale,
-                    11.0,
-                    false,
-                    ink,
-                    title_w,
-                )?;
+            if let Some(body) = &prep.body_brush {
+                let body_y = title_y + prep.title_brush.height + px(3.0);
                 add_sprite(
                     c,
                     &cl,
-                    &body_brush.brush,
-                    (px(12.0), px(57.0)),
-                    (body_brush.width, body_brush.height),
-                    0.76,
+                    &body.brush,
+                    (text_left, body_y),
+                    (body.width, body.height),
+                    0.78,
                 )?;
             }
 

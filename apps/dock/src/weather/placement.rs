@@ -13,14 +13,14 @@ pub struct Placement {
 }
 
 fn length(icon: f32, edge: DockEdge) -> f32 {
-    icon * if edge.is_vertical() { 1.70 } else { 4.6 }
+    icon * if edge.is_vertical() { 1.78 } else { 4.6 }
 }
 
 /// Extra slot length consumed along the dock axis when hovering expands the
-/// weather pill.
+/// weather pill (bounded cleanly inside Dock glass padding).
 #[must_use]
 pub fn extra_length(icon: f32, edge: DockEdge, hover_scale: f32) -> f32 {
-    let max_scale = if edge.is_vertical() { 1.10 } else { 1.25 };
+    let max_scale = if edge.is_vertical() { 1.06 } else { 1.08 };
     length(icon, edge) * (hover_scale.clamp(1.0, max_scale) - 1.0)
 }
 

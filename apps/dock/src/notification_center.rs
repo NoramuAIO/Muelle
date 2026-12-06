@@ -14,6 +14,7 @@ use anyhow::Result;
 use chrono::{DateTime, Datelike, Local};
 use muelle_core::calendar::{FocusState, FocusTimer, WeekStart, month_grid, shift_month};
 use muelle_shell::{
+    apps,
     notifications::{self, NotificationItem, NotificationState},
     system::accent_color,
 };
@@ -945,6 +946,36 @@ impl NotificationCenter {
                         let ix = rect.left as f32 + px(12.0);
                         let iy = rect.top as f32;
                         let iw = (rect.right - rect.left) as f32 - px(44.0);
+                        let icon_side = px(16.0).max(12.0) as u32;
+                        let icon_img = if !item.app_id.is_empty() {
+                            if item.app_id.contains('!') {
+                                apps::cached_app_icon(
+                                    &format!("shell:AppsFolder\\{}", item.app_id),
+                                    icon_side,
+                                )
+                            } else {
+                                None
+                            }
+                            .or_else(|| apps::cached_app_icon(&item.app_id, icon_side))
+                        } else {
+                            None
+                        };
+                        let mut meta_x = ix;
+                        let mut meta_w = iw;
+                        if let Some(icon) = icon_img
+                            && let Ok(brush) = gfx.icon_brush(&icon, icon_side)
+                        {
+                            add_sprite(
+                                c,
+                                &scroll_layers,
+                                &brush,
+                                (ix, iy + px(7.0)),
+                                (icon_side as f32, icon_side as f32),
+                                1.0,
+                            )?;
+                            meta_x += icon_side as f32 + px(6.0);
+                            meta_w = (meta_w - icon_side as f32 - px(6.0)).max(40.0);
+                        }
                         let time_str = format_unix_hm(item.arrival_unix);
                         let meta = if time_str.is_empty() {
                             item.app_name.clone()
@@ -952,12 +983,12 @@ impl NotificationCenter {
                             format!("{} · {time_str}", item.app_name)
                         };
                         let meta_b =
-                            gfx.text_brush_fitted(&meta, self.scale, 10.5, false, ink, iw)?;
+                            gfx.text_brush_fitted(&meta, self.scale, 10.5, false, ink, meta_w)?;
                         add_sprite(
                             c,
                             &scroll_layers,
                             &meta_b.brush,
-                            (ix, iy + px(8.0)),
+                            (meta_x, iy + px(8.0)),
                             (meta_b.width, meta_b.height),
                             0.62,
                         )?;
@@ -1729,6 +1760,7 @@ mod tests {
                 title: "Title".into(),
                 body: "Body".into(),
                 arrival_unix: 1000,
+                image_path: None,
             })
             .collect();
 

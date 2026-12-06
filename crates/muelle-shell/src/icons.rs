@@ -8,6 +8,9 @@ use windows::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
             GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
         },
+        System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        },
         UI::{
             Shell::{
                 IShellItem, IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName,
@@ -64,6 +67,25 @@ impl Drop for OwnedIcon {
             let _ = DestroyIcon(self.0);
         }
     }
+}
+
+/// Decodes a local bitmap/PNG/JPEG/ICO file into a bounded square-max `IconImage`.
+#[must_use]
+pub fn load_file_image(path: &Path, side: u32) -> Option<IconImage> {
+    let bytes = fs::read(path).ok()?;
+    // SAFETY: Balanced COM initialization for WIC factory creation on caller's thread.
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    struct ComUninit(bool);
+    impl Drop for ComUninit {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Paired with `CoInitializeEx` returning `S_OK` / `S_FALSE`.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _guard = ComUninit(com_hr.is_ok());
+    crate::imagery::decode(&bytes, side, 4096 * 4096)
 }
 
 pub fn load_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> {

@@ -61,9 +61,19 @@ copia la sección de la versión que se publica a la release de GitHub.
 - Fixed Always-Visible Dock edge work-area reservation & maximized captioned
   window clearance, Bottom/Side Dock weather card hover expansion & proportions,
   Dock hover preview leave responsiveness, Weather city text field initialization
-  in Settings, pointer cursor zones across all Muelle popups, empty-space
-  click dismissal across popups, and smooth GPU-interpolated Menu Bar slide
-  reveals, media progress bars, and volume sliders.
+  in Settings, pointer cursor zones across all Muelle popups, empty-space click
+  dismissal across popups, and smooth GPU-interpolated Menu Bar slide reveals,
+  media progress bars, and volume sliders.
+- Replaced hand-drawn Direct2D weather glyphs with MIT-licensed Bas Milius
+  Meteocons vector SVGs rasterized via `resvg`, redesigned the Weather Forecast
+  hero gradient card without overlapping cloud ovals, kept Today's hourly
+  forecast rolling 24 hours across midnight, refined Bottom & Left/Right Dock
+  weather card margins/hover zoom, prevented `ABE_LEFT`/`ABE_RIGHT` Explorer
+  desktop layout disruption while clamping maximized/snapped windows with
+  `SWP_NOSENDCHANGING`, eliminated Menu Bar reveal/hide rebuild glitches and
+  retained slider resets, and upgraded Muelle toast notifications with live
+  WAL-fingerprint detection, `<![CDATA[...]]>` XML parsing, wrapped multi-line
+  bodies, and app/thumbnail icons.
 
 ### Español
 
@@ -122,6 +132,16 @@ copia la sección de la versión que se publica a la release de GitHub.
   la visualización de la ciudad guardada en Ajustes, las zonas de cursor y cierre
   al hacer clic fuera en todos los popups, y las animaciones GPU suaves de la
   barra superior, barra musical y deslizador de volumen.
+- Sustituidos los iconos de clima dibujados a mano por gráficos vectoriales
+  Bas Milius Meteocons (licencia MIT) rasterizados con `resvg`, rediseñada la
+  tarjeta principal del pronóstico con degradado atmosférico limpio, corregidas
+  las 24 horas continuas cruzando la medianoche, refinados los márgenes y el
+  zoom al pasar el cursor en la tarjeta del clima del Dock inferior y lateral,
+  evitada la desorganización de iconos del escritorio en Docks laterales mientras
+  se ajustan ventanas maximizadas/acopladas con `SWP_NOSENDCHANGING`, eliminados
+  los parpadeos en la barra superior y sus deslizadores, y mejoradas las
+  notificaciones de Muelle con detección en vivo sobre WAL, análisis XML
+  `<![CDATA[...]]>`, texto multilínea y miniaturas de aplicación.
 
 ## [0.1.31]
 

@@ -57,6 +57,7 @@ fn notification_state_filters_dismissed_and_cleared_without_hiding_newer_items()
             title: "One".into(),
             body: String::new(),
             arrival_unix: 250,
+            image_path: None,
         },
         NotificationItem {
             id: 20,
@@ -65,6 +66,7 @@ fn notification_state_filters_dismissed_and_cleared_without_hiding_newer_items()
             title: "Two".into(),
             body: String::new(),
             arrival_unix: 199,
+            image_path: None,
         },
         NotificationItem {
             id: 21,
@@ -73,6 +75,7 @@ fn notification_state_filters_dismissed_and_cleared_without_hiding_newer_items()
             title: "Three".into(),
             body: "Fresh toast".into(),
             arrival_unix: 201,
+            image_path: None,
         },
     ];
     let visible = filter_visible(&items, &loaded);
@@ -101,4 +104,40 @@ fn app_label_and_filetime_and_missing_db_behave_safely() {
     let missing = std::env::temp_dir().join("muelle-nonexistent-wpndatabase.db");
     let rows = read_from_db_path(&missing);
     assert!(rows.is_empty());
+}
+
+#[test]
+fn parses_cdata_and_local_logo_images_cleanly() {
+    let dir = std::env::temp_dir().join(format!("muelle-toast-parse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(std::fs::create_dir_all(&dir).is_ok());
+    let img_path = dir.join("avatar icon.png");
+    assert!(std::fs::write(&img_path, b"png").is_ok());
+
+    let uri = format!(
+        "file:///{}",
+        img_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20")
+    );
+    let xml = format!(
+        "<toast><visual><binding template=\"ToastGeneric\">\
+         <image placement=\"hero\" src=\"https://example.com/ignored.png\"/>\
+         <image id=\"1\" placement=\"appLogoOverride\" src=\"{uri}\"/>\
+         <text><![CDATA[OneDrive & Sync]]></text>\
+         <text>Uploaded &lt;report&gt;</text>\
+         </binding></visual></toast>"
+    );
+    let parsed = muelle_shell::notifications::parse_toast_payload(xml.as_bytes());
+    let Some(parsed) = parsed else {
+        panic!("expected toast XML to parse");
+    };
+    assert_eq!(parsed.title, "OneDrive & Sync");
+    assert_eq!(parsed.body, "Uploaded <report>");
+    assert_eq!(
+        parsed.image_path.as_deref(),
+        Some(img_path.to_string_lossy().as_ref())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

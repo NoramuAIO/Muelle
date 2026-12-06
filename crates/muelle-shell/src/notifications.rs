@@ -17,11 +17,12 @@ const WINDOWS_EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
 const MAX_DISMISSED_IDS: usize = 200;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Extracted toast title and body lines from a `<toast>` XML payload.
+/// Extracted toast title, body lines, and optional local image path from a `<toast>` XML payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedToast {
     pub title: String,
     pub body: String,
+    pub image_path: Option<String>,
 }
 
 /// One toast notification ready to display in Muelle's Notification Center.
@@ -33,6 +34,7 @@ pub struct NotificationItem {
     pub title: String,
     pub body: String,
     pub arrival_unix: i64,
+    pub image_path: Option<String>,
 }
 
 /// Persisted user state for Muelle's Notification Center (DND + dismissed/cleared cutoff).
@@ -202,7 +204,7 @@ pub fn parse_toast_payload(raw: &[u8]) -> Option<ParsedToast> {
             break;
         };
         let content_end = content_start + rel_close;
-        let decoded = decode_xml_entities(trimmed[content_start..content_end].trim());
+        let decoded = parse_text_content(trimmed[content_start..content_end].trim());
         if !decoded.is_empty() {
             texts.push(decoded);
         }
@@ -211,7 +213,149 @@ pub fn parse_toast_payload(raw: &[u8]) -> Option<ParsedToast> {
     let mut iter = texts.into_iter();
     let title = iter.next()?;
     let body = iter.collect::<Vec<_>>().join("\n");
-    Some(ParsedToast { title, body })
+    let image_path = extract_toast_image(trimmed, &lower);
+    Some(ParsedToast {
+        title,
+        body,
+        image_path,
+    })
+}
+
+fn parse_text_content(raw: &str) -> String {
+    const CDATA_OPEN: &str = "<![CDATA[";
+    const CDATA_CLOSE: &str = "]]>";
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = rest.find(CDATA_OPEN) {
+        let before = &rest[..open];
+        if !before.is_empty() {
+            out.push_str(&decode_xml_entities(before));
+        }
+        let after_open = &rest[open + CDATA_OPEN.len()..];
+        if let Some(close) = after_open.find(CDATA_CLOSE) {
+            out.push_str(&after_open[..close]);
+            rest = &after_open[close + CDATA_CLOSE.len()..];
+        } else {
+            out.push_str(after_open);
+            rest = "";
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        out.push_str(&decode_xml_entities(rest));
+    }
+    out.trim().to_owned()
+}
+
+fn extract_toast_image(trimmed: &str, lower: &str) -> Option<String> {
+    let mut cursor = 0;
+    let mut fallback = None;
+    while let Some(rel) = lower[cursor..].find("<image") {
+        let start = cursor + rel;
+        let Some(first_ch) = trimmed[start + 6..].chars().next() else {
+            break;
+        };
+        if !first_ch.is_whitespace() && first_ch != '>' && first_ch != '/' {
+            cursor = start + 6;
+            continue;
+        }
+        let Some(rel_end) = trimmed[start..].find('>') else {
+            break;
+        };
+        let tag = &trimmed[start..=start + rel_end];
+        let tag_lower = &lower[start..=start + rel_end];
+        if let Some(src) = xml_attr(tag, tag_lower, "src")
+            && let Some(local) = normalize_local_image_src(&decode_xml_entities(&src))
+        {
+            let placement = xml_attr(tag, tag_lower, "placement");
+            if placement
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case("applogooverride"))
+            {
+                return Some(local);
+            }
+            if fallback.is_none() {
+                fallback = Some(local);
+            }
+        }
+        cursor = start + rel_end + 1;
+    }
+    fallback
+}
+
+fn xml_attr(tag: &str, tag_lower: &str, attr: &str) -> Option<String> {
+    let mut cursor = 0;
+    while let Some(rel) = tag_lower[cursor..].find(attr) {
+        let pos = cursor + rel;
+        if pos > 0 && !tag_lower.as_bytes()[pos - 1].is_ascii_whitespace() {
+            cursor = pos + attr.len();
+            continue;
+        }
+        let after = tag[pos + attr.len()..].trim_start();
+        if let Some(eq_rest) = after.strip_prefix('=') {
+            let val_start = eq_rest.trim_start();
+            let quote = val_start.chars().next()?;
+            if quote == '"' || quote == '\'' {
+                let inner = &val_start[quote.len_utf8()..];
+                if let Some(end) = inner.find(quote) {
+                    return Some(inner[..end].to_owned());
+                }
+            }
+        }
+        cursor = pos + attr.len();
+    }
+    None
+}
+
+fn normalize_local_image_src(src: &str) -> Option<String> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ms-appx:")
+        || lower.starts_with("ms-appdata:")
+    {
+        return None;
+    }
+    let path_str = if let Some(rest) = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("FILE:///"))
+    {
+        percent_decode(rest).replace('/', "\\")
+    } else if let Some(rest) = trimmed
+        .strip_prefix("file://")
+        .or_else(|| trimmed.strip_prefix("FILE://"))
+    {
+        format!("\\\\{}", percent_decode(rest).replace('/', "\\"))
+    } else {
+        trimmed.to_owned()
+    };
+    Path::new(&path_str).is_file().then_some(path_str)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn decode_xml_entities(input: &str) -> String {
@@ -309,6 +453,7 @@ pub fn read_from_db_path(source: &Path) -> Vec<NotificationItem> {
             title: parsed.title,
             body: parsed.body,
             arrival_unix,
+            image_path: parsed.image_path,
         });
     });
     items

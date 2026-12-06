@@ -336,7 +336,7 @@ impl App {
         };
 
         let side_growth = (magnifier.max_growth() / 2.0).ceil().max(if key.weather {
-            crate::weather::extra_length(metrics.icon, edge, 1.25).ceil()
+            crate::weather::extra_length(metrics.icon, edge, 1.08).ceil()
         } else {
             0.0
         });
@@ -567,14 +567,16 @@ impl App {
             DockEdge::Right => Edge::Right,
         };
         if let Some(appbar) = &mut self.appbar {
-            // Auto-hide reserves zero height. Moving the dock must never
-            // change the destination monitor's work area.
-            let reservation = if automatic {
+            // Only reserve an OS AppBar strip along Bottom; ABE_LEFT / ABE_RIGHT causes
+            // Windows Explorer desktop icon reflow and work-area corruption with Menu Bar.
+            // Side docks still clamp maximized/snapped windows cleanly via `dock_clearance`.
+            let bar_strip = if side == Edge::Bottom { strip } else { 0 };
+            let reservation = if bar_strip <= 0 {
                 primary_monitor().map_or(screen, |primary| primary.screen)
             } else {
                 screen
             };
-            appbar.reserve(side, reservation, strip);
+            appbar.reserve(side, reservation, bar_strip);
         }
         let next_clearance = (!automatic && !self.fullscreen)
             .then(|| tracker::dock_strip_rect(side, screen, strip).map(|r| (side, r, screen)))
@@ -725,7 +727,14 @@ impl App {
             && drag.is_none();
         let slide = self.slide.value * stage.slide_distance;
         let weather_scale = if self.config.weather {
-            self.weather.hover_zoom.value.clamp(1.0, 1.25)
+            self.weather.hover_zoom.value.clamp(
+                1.0,
+                if stage.frame.edge.is_vertical() {
+                    1.06
+                } else {
+                    1.08
+                },
+            )
         } else {
             1.0
         };

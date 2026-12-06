@@ -71,11 +71,13 @@ impl Key {
     }
 
     pub(crate) const fn effective_scale(edge: muelle_core::frame::DockEdge, scale: f32) -> f32 {
-        let clamped = scale.clamp(1.0, 1.25);
-        if edge.is_vertical() && clamped > 1.10 {
-            1.10
+        let cap = if edge.is_vertical() { 1.06 } else { 1.08 };
+        if !scale.is_finite() || scale < 1.0 {
+            1.0
+        } else if scale > cap {
+            cap
         } else {
-            clamped
+            scale
         }
     }
 
@@ -93,8 +95,10 @@ impl Key {
         let nw = (w * scale).round() as i32;
         let nh = (h * scale).round() as i32;
         let left = match edge {
-            muelle_core::frame::DockEdge::Left => bounds.left,
-            muelle_core::frame::DockEdge::Right => bounds.right - nw,
+            muelle_core::frame::DockEdge::Left | muelle_core::frame::DockEdge::Right => {
+                // Keep side-dock pill centered horizontally so its margins stay inside the glass rim.
+                bounds.left - (nw - (bounds.right - bounds.left)) / 2
+            }
             muelle_core::frame::DockEdge::Bottom => {
                 if anchor_left {
                     bounds.left
@@ -119,20 +123,12 @@ impl Key {
     fn hover_bounds(key: Key, scale: f32) -> RECT {
         let eff = Self::effective_scale(key.placement.edge, scale);
         let bounds = key.placement.bounds;
-        let mut r = if key.placement.edge == muelle_core::frame::DockEdge::Bottom {
-            let nw = (((bounds.right - bounds.left) as f32) * eff).round() as i32;
-            let nh = (((bounds.bottom - bounds.top) as f32) * eff).round() as i32;
-            let dh = nh - (bounds.bottom - bounds.top);
-            // Expand right and mostly upward on Bottom dock so hover never overlaps Trash or bottom glass rim.
-            RECT {
-                left: bounds.left,
-                top: bounds.top - ((dh as f32 * 0.78).round() as i32),
-                right: bounds.left + nw,
-                bottom: bounds.top - ((dh as f32 * 0.78).round() as i32) + nh,
-            }
-        } else {
-            Self::scaled_bounds_for_edge(bounds, eff, key.placement.edge, false)
-        };
+        let mut r = Self::scaled_bounds_for_edge(
+            bounds,
+            eff,
+            key.placement.edge,
+            key.placement.edge == muelle_core::frame::DockEdge::Bottom,
+        );
         let sw = r.right - r.left;
         let sh = r.bottom - r.top;
         if r.right > key.screen.right {
@@ -401,17 +397,15 @@ mod hover_tests {
             bottom: 906,
         };
         let left_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Left, false);
-        assert_eq!(left_hover.left, vertical.left);
+            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Left, false);
+        assert!(left_hover.left <= vertical.left && left_hover.right >= vertical.right);
         assert_eq!(left_hover.top, vertical.top);
-        assert!(left_hover.right > vertical.right);
         assert!(left_hover.bottom > vertical.bottom);
 
         let right_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Right, false);
-        assert_eq!(right_hover.right, vertical.right);
+            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Right, false);
+        assert!(right_hover.left <= vertical.left && right_hover.right >= vertical.right);
         assert_eq!(right_hover.top, vertical.top);
-        assert!(right_hover.left < vertical.left);
         assert!(right_hover.bottom > vertical.bottom);
     }
 }
@@ -507,8 +501,33 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     sky.SetBrush(&tint)?;
     root.Children()?.InsertAtTop(&sky)?;
     if key.placement.compact {
-        // Side docks frame upright degrees cleanly above a soft hairline and padded glyph.
+        // Side docks frame Meteocons artwork cleanly above a hairline and bold degrees.
         let u = width / 48.0;
+        let top_band = height * 0.54;
+        let side = (width * 0.68).min(top_band * 0.80);
+        let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
+        add(
+            gfx,
+            &root,
+            &icon,
+            (width - side) * 0.5,
+            ((top_band - side) * 0.5).max(3.0 * u),
+            side,
+            side,
+        )?;
+        let div = gfx.compositor.CreateSpriteVisual()?;
+        div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
+            A: 42,
+            R: 255,
+            G: 255,
+            B: 255,
+        })?)?;
+        div.SetSize(Vector2::new(
+            (width - 16.0 * u).max(8.0),
+            (1.0 * u).max(1.0),
+        ))?;
+        div.SetOffset(Vector3::new(8.0 * u, top_band.round(), 0.0))?;
+        root.Children()?.InsertAtTop(&div)?;
         let degrees = gfx.text_brush_fitted(
             &model.degrees,
             u,
@@ -517,44 +536,21 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             Ink::Light,
             (width - 10.0 * u).max(1.0),
         )?;
-        let x = ((width - degrees.width) / 2.0).max(0.0);
-        let top_band = height * 0.42;
-        let deg_top = ((top_band - degrees.height) * 0.5).max(4.0 * u);
-        label(gfx, &root, degrees, x, deg_top, 1.0)?;
-        let div = gfx.compositor.CreateSpriteVisual()?;
-        div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
-            A: 48,
-            R: 255,
-            G: 255,
-            B: 255,
-        })?)?;
-        div.SetSize(Vector2::new(
-            (width - 18.0 * u).max(8.0),
-            (1.0 * u).max(1.0),
-        ))?;
-        div.SetOffset(Vector3::new(9.0 * u, top_band.round(), 0.0))?;
-        root.Children()?.InsertAtTop(&div)?;
         let bottom_band = height - top_band;
-        let side = (width * 0.60).min(bottom_band * 0.74);
-        let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
-        add(
-            gfx,
-            &root,
-            &icon,
-            (width - side) * 0.5,
-            top_band + ((bottom_band - side) * 0.5).max(2.0 * u),
-            side,
-            side,
-        )?;
+        let x = ((width - degrees.width) / 2.0).max(0.0);
+        let deg_top = top_band + ((bottom_band - degrees.height) * 0.5).max(2.0 * u);
+        label(gfx, &root, degrees, x, deg_top, 1.0)?;
     } else {
         let u = height / 48.0;
-        let degrees_x = width - 104.0 * u;
+        let side = height * 0.84;
+        let icon_x = width - side - 7.0 * u;
+        let degrees_x = (icon_x - 62.0 * u).max(width - 110.0 * u);
         let text_width = (degrees_x - 18.0 * u).max(1.0);
         label(
             gfx,
             &root,
             gfx.text_brush_fitted(&model.title, u, 11.5, true, Ink::Light, text_width)?,
-            12.0 * u,
+            13.0 * u,
             7.0 * u,
             1.0,
         )?;
@@ -562,33 +558,42 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             gfx,
             &root,
             gfx.text_brush_fitted(&model.subtitle, u, 10.5, false, Ink::Light, text_width)?,
-            12.0 * u,
-            27.0 * u,
-            0.82,
+            13.0 * u,
+            26.5 * u,
+            0.84,
         )?;
         let font = match model.degrees.chars().count() {
-            5.. => 23.0,
-            4 => 29.0,
-            _ => 36.0,
+            5.. => 22.0,
+            4 => 28.0,
+            _ => 34.0,
         };
         let degrees =
-            gfx.text_brush_fitted(&model.degrees, u, font, false, Ink::Light, 63.0 * u)?;
+            gfx.text_brush_fitted(&model.degrees, u, font, false, Ink::Light, 58.0 * u)?;
         let y = ((height - degrees.height) / 2.0).max(0.0);
         label(gfx, &root, degrees, degrees_x, y, 1.0)?;
-        // Keep the weather icon safely inside the rounded right edge so subtle
-        // hover zoom never clips the cloud against the pill boundary.
-        let side = height * 1.0;
         let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
-        add(
-            gfx,
-            &root,
-            &icon,
-            width - side - 4.0 * u,
-            (height - side) * 0.5,
-            side,
-            side,
-        )?;
+        add(gfx, &root, &icon, icon_x, (height - side) * 0.5, side, side)?;
     }
+    // Crisp specular glass rim inside the Weather card boundary.
+    let rim_geo = gfx.compositor.CreateRoundedRectangleGeometry()?;
+    rim_geo.SetOffset(Vector2::new(0.5, 0.5))?;
+    rim_geo.SetSize(Vector2::new(
+        (width - 1.0).max(1.0),
+        (height - 1.0).max(1.0),
+    ))?;
+    rim_geo.SetCornerRadius(Vector2::new(radius, radius))?;
+    let rim_shape = gfx.compositor.CreateSpriteShapeWithGeometry(&rim_geo)?;
+    rim_shape.SetStrokeBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
+        A: 48,
+        R: 255,
+        G: 255,
+        B: 255,
+    })?)?;
+    rim_shape.SetStrokeThickness(1.0)?;
+    let rim = gfx.compositor.CreateShapeVisual()?;
+    rim.SetSize(Vector2::new(width, height))?;
+    rim.Shapes()?.Append(&rim_shape)?;
+    root.Children()?.InsertAtTop(&rim)?;
     Ok(root)
 }
 
@@ -877,17 +882,15 @@ mod tests {
             bottom: 906,
         };
         let left_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Left, false);
-        assert_eq!(left_hover.left, vertical.left);
+            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Left, false);
+        assert!(left_hover.left <= vertical.left && left_hover.right >= vertical.right);
         assert_eq!(left_hover.top, vertical.top);
-        assert!(left_hover.right > vertical.right);
         assert!(left_hover.bottom > vertical.bottom);
 
         let right_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Right, false);
-        assert_eq!(right_hover.right, vertical.right);
+            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Right, false);
+        assert!(right_hover.left <= vertical.left && right_hover.right >= vertical.right);
         assert_eq!(right_hover.top, vertical.top);
-        assert!(right_hover.left < vertical.left);
         assert!(right_hover.bottom > vertical.bottom);
     }
 }

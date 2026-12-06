@@ -54,6 +54,11 @@ impl MenuBar {
         }
         let was_hiding = self.hide_until.is_some();
         let animated = self.visible && system::animations_enabled();
+        if inside {
+            // Refresh visual content while still hidden/parked so `build()` never runs
+            // during or right after starting the slide-down reveal animation.
+            self.refresh(gfx)?;
+        }
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
         self.exit_animation = None;
         self.revealed = inside;
@@ -62,11 +67,9 @@ impl MenuBar {
         if !animated {
             self.reset_surface()?;
         } else if inside && !was_hiding {
-            self.surface
-                .SetOffset(Vector3::new(0.0, -self.reveal_lift(), 0.0))?;
-            self.surface.SetOpacity(0.0)?;
+            self.park_surface()?;
         }
-        self.place()?;
+        self.place_inner(!animated)?;
         if animated && let Err(error) = self.animate_visibility(gfx, inside, inside && !was_hiding)
         {
             muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
@@ -84,7 +87,7 @@ impl MenuBar {
             // SAFETY: `track` is a valid structure with its size initialized.
             unsafe { TrackMouseEvent(&mut track)? };
         }
-        self.refresh(gfx)
+        Ok(())
     }
 
     pub(super) fn reveal_lift(&self) -> f32 {
@@ -551,6 +554,10 @@ impl MenuBar {
 
     /// Positions the window and reserves (or frees) its strip of the screen.
     pub(super) fn place(&mut self) -> Result<()> {
+        self.place_inner(true)
+    }
+
+    pub(super) fn place_inner(&mut self, reset_if_steady: bool) -> Result<()> {
         self.sync_progress_watch();
         let bounds = self.bounds;
         let bar_height = bounds.bottom - bounds.top;
@@ -571,7 +578,7 @@ impl MenuBar {
             // Keep the hidden tree transparent. Restoring opacity here races
             // HWND hiding and flashes its last opaque frame on the next show.
             self.park_surface()?;
-        } else if !self.auto_hide {
+        } else if !self.auto_hide && reset_if_steady {
             self.reset_surface()?;
         }
         // Reserve top clearance only while the bar actually shows and `reserves()`

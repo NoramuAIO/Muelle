@@ -175,11 +175,12 @@ impl MenuBar {
         if stale {
             self.cancel_progress();
         }
-        if let Some(timeline) = self
+        if let Some(track) = self
             .look
             .as_ref()
             .and_then(|look| look.track.as_ref())
-            .and_then(|track| track.timeline)
+            .cloned()
+            && let Some(timeline) = track.timeline
             && let Some(controls) = &mut self.progress_controls
         {
             let preview = self
@@ -193,6 +194,9 @@ impl MenuBar {
                 })
                 .unwrap_or(timeline);
             controls.paint(gfx, preview, Instant::now())?;
+            if let Some(frac) = controls.fraction {
+                self.last_progress = Some((track, frac));
+            }
         }
         self.sync_progress_watch();
         Ok(())
@@ -398,6 +402,7 @@ impl MenuBar {
         }
         if let Some(controls) = &mut self.volume_controls {
             controls.paint(gfx, percent)?;
+            self.last_volume_scale = controls.scale_y;
         }
         if let Some(volume) = &mut self.status.volume {
             volume.percent = percent;
@@ -502,6 +507,7 @@ impl MenuBar {
             && let Some(controls) = &mut self.volume_controls
         {
             controls.paint(gfx, percent)?;
+            self.last_volume_scale = controls.scale_y;
         }
         Ok(())
     }

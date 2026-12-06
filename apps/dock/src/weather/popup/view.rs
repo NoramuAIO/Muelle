@@ -13,7 +13,10 @@ use windows::{
     Foundation::TimeSpan,
     UI::{
         Color,
-        Composition::{AnimationIterationBehavior, CompositionSurfaceBrush, ContainerVisual},
+        Composition::{
+            AnimationIterationBehavior, CompositionMappingMode, CompositionSurfaceBrush,
+            ContainerVisual,
+        },
     },
     core::{Interface, h},
 };
@@ -166,6 +169,54 @@ impl Painter<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Gradient rounded shape painter takes rectangle geometry, radius, stop colors, and optional border"
+    )]
+    fn rounded_gradient(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        start: Color,
+        end: Color,
+        border: Option<Color>,
+    ) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let rect = c.CreateRoundedRectangleGeometry()?;
+        let inset = if border.is_some() { 0.5 } else { 0.0 };
+        rect.SetOffset(Vector2::new(inset, inset))?;
+        rect.SetSize(Vector2::new(
+            (w * self.scale - inset * 2.0).max(0.0),
+            (h * self.scale - inset * 2.0).max(0.0),
+        ))?;
+        let r = (radius * self.scale)
+            .min(w * self.scale * 0.5)
+            .min(h * self.scale * 0.5);
+        rect.SetCornerRadius(Vector2::new(r, r))?;
+        let brush = c.CreateLinearGradientBrush()?;
+        brush.SetMappingMode(CompositionMappingMode::Relative)?;
+        brush.SetStartPoint(Vector2::new(0.0, 0.0))?;
+        brush.SetEndPoint(Vector2::new(1.0, 1.0))?;
+        let stops = brush.ColorStops()?;
+        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, start)?)?;
+        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, end)?)?;
+        let shape = c.CreateSpriteShapeWithGeometry(&rect)?;
+        shape.SetFillBrush(&brush)?;
+        if let Some(stroke) = border {
+            shape.SetStrokeBrush(&c.CreateColorBrushWithColor(stroke)?)?;
+            shape.SetStrokeThickness(1.0)?;
+        }
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(Vector2::new(w * self.scale, h * self.scale))?;
+        visual.SetOffset(Vector3::new(x * self.scale, y * self.scale, 0.0))?;
+        visual.Shapes()?.Append(&shape)?;
+        self.root.Children()?.InsertAtTop(&visual)?;
+        Ok(())
+    }
+
     fn icon(&mut self, glyph: WeatherGlyph, x: f32, y: f32, size: f32) -> Result<()> {
         let sprite = self.icon_sprite(glyph, x, y, size)?;
         self.root.Children()?.InsertAtTop(&sprite)?;
@@ -243,6 +294,10 @@ fn add_hero_sky_effects(
     glyph: WeatherGlyph,
     light: bool,
 ) -> Result<()> {
+    let animate = animations_enabled();
+    if !animate && !matches!(glyph, WeatherGlyph::Moon | WeatherGlyph::NightCloud) {
+        return Ok(());
+    }
     let c = &gfx.compositor;
     let card_w = 380.0 * s;
     let card_h = 98.0 * s;
@@ -254,68 +309,40 @@ fn add_hero_sky_effects(
     clip_geo.SetCornerRadius(Vector2::new(16.0 * s, 16.0 * s))?;
     layer.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geo)?)?;
     let children = layer.Children()?;
-    let animate = animations_enabled();
 
-    let add_ellipse =
-        |w: f32, h: f32, fill: Color| -> Result<windows::UI::Composition::SpriteVisual> {
-            let geo = c.CreateEllipseGeometry()?;
-            geo.SetRadius(Vector2::new(w * 0.5, h * 0.5))?;
-            geo.SetCenter(Vector2::new(w * 0.5, h * 0.5))?;
-            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
-            shape.SetFillBrush(&c.CreateColorBrushWithColor(fill)?)?;
-            let v = c.CreateShapeVisual()?;
-            v.SetSize(Vector2::new(w, h))?;
-            v.Shapes()?.Append(&shape)?;
-            let container = c.CreateSpriteVisual()?;
-            container.SetSize(Vector2::new(w, h))?;
-            container.Children()?.InsertAtTop(&v)?;
-            Ok(container)
-        };
+    let add_dot = |sz: f32, fill: Color| -> Result<windows::UI::Composition::SpriteVisual> {
+        let geo = c.CreateEllipseGeometry()?;
+        geo.SetRadius(Vector2::new(sz * 0.5, sz * 0.5))?;
+        geo.SetCenter(Vector2::new(sz * 0.5, sz * 0.5))?;
+        let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+        shape.SetFillBrush(&c.CreateColorBrushWithColor(fill)?)?;
+        let v = c.CreateShapeVisual()?;
+        v.SetSize(Vector2::new(sz, sz))?;
+        v.Shapes()?.Append(&shape)?;
+        let container = c.CreateSpriteVisual()?;
+        container.SetSize(Vector2::new(sz, sz))?;
+        container.Children()?.InsertAtTop(&v)?;
+        Ok(container)
+    };
 
     match glyph {
-        WeatherGlyph::Sun | WeatherGlyph::PartlyCloudy => {
-            let halo = add_ellipse(
-                104.0 * s,
-                104.0 * s,
-                rgba(255, 206, 92, if light { 54 } else { 42 }),
-            )?;
-            halo.SetOffset(Vector3::new(-18.0 * s, -22.0 * s, 0.0))?;
-            children.InsertAtTop(&halo)?;
-            if animate {
-                let vis: windows::UI::Composition::Visual = halo.cast()?;
-                let _ = loop_scalar_anim(
-                    c,
-                    &vis,
-                    h!("Opacity"),
-                    LoopAnim {
-                        from: 0.52,
-                        mid: 0.96,
-                        to: 0.52,
-                        duration_ms: 4200,
-                        delay_ms: 0,
-                        linear: false,
-                    },
-                );
-            }
-        }
+        // Only crisp pinpoint stars in open night sky zones (never obscuring text or stat pills).
         WeatherGlyph::Moon | WeatherGlyph::NightCloud => {
-            let moon_glow = add_ellipse(
-                88.0 * s,
-                88.0 * s,
-                rgba(164, 198, 255, if light { 48 } else { 38 }),
-            )?;
-            moon_glow.SetOffset(Vector3::new(-10.0 * s, -14.0 * s, 0.0))?;
-            children.InsertAtTop(&moon_glow)?;
+            let star_color = if light {
+                rgba(66, 98, 162, 165)
+            } else {
+                rgba(232, 244, 255, 190)
+            };
             for (idx, (sx, sy, sz, dur)) in [
-                (156.0, 18.0, 3.2, 2600),
-                (198.0, 28.0, 2.5, 3300),
-                (212.0, 74.0, 3.0, 2900),
-                (136.0, 68.0, 2.2, 3700),
+                (176.0, 14.0, 2.2, 2800),
+                (204.0, 24.0, 1.8, 3400),
+                (192.0, 82.0, 2.0, 3100),
+                (160.0, 18.0, 1.6, 3800),
             ]
             .into_iter()
             .enumerate()
             {
-                let star = add_ellipse(sz * s, sz * s, rgba(235, 245, 255, 210))?;
+                let star = add_dot(sz * s, star_color)?;
                 star.SetOffset(Vector3::new(sx * s, sy * s, 0.0))?;
                 children.InsertAtTop(&star)?;
                 if animate {
@@ -325,26 +352,23 @@ fn add_hero_sky_effects(
                         &vis,
                         h!("Opacity"),
                         LoopAnim {
-                            from: 0.2,
-                            mid: 1.0,
-                            to: 0.2,
+                            from: 0.25,
+                            mid: 0.95,
+                            to: 0.25,
                             duration_ms: dur,
-                            delay_ms: (idx as i64) * 450,
+                            delay_ms: (idx as i64) * 520,
                             linear: false,
                         },
                     );
                 }
             }
         }
-        WeatherGlyph::Rain | WeatherGlyph::Storm => {
+        WeatherGlyph::Rain | WeatherGlyph::Storm if animate => {
             for (idx, (rx, rw, rh, dur, delay)) in [
-                (38.0, 1.8, 18.0, 820, 0),
-                (82.0, 1.5, 16.0, 740, 210),
-                (128.0, 1.8, 20.0, 880, 420),
-                (172.0, 1.5, 15.0, 760, 110),
-                (214.0, 1.7, 17.0, 840, 520),
-                (268.0, 1.5, 16.0, 790, 310),
-                (322.0, 1.7, 18.0, 860, 640),
+                (150.0, 1.3, 14.0, 920, 0),
+                (178.0, 1.2, 12.0, 840, 240),
+                (206.0, 1.3, 15.0, 960, 480),
+                (224.0, 1.1, 12.0, 880, 160),
             ]
             .into_iter()
             .enumerate()
@@ -352,152 +376,36 @@ fn add_hero_sky_effects(
                 let drop_v = c.CreateSpriteVisual()?;
                 drop_v.SetSize(Vector2::new(rw * s, rh * s))?;
                 drop_v.SetBrush(&c.CreateColorBrushWithColor(rgba(
-                    178,
-                    224,
+                    188,
+                    226,
                     255,
-                    if idx % 2 == 0 { 115 } else { 80 },
+                    if idx % 2 == 0 { 78 } else { 54 },
                 ))?)?;
-                drop_v.SetRotationAngleInDegrees(16.0)?;
+                drop_v.SetRotationAngleInDegrees(15.0)?;
                 drop_v.SetOffset(Vector3::new(rx * s, -rh * s, 0.0))?;
                 children.InsertAtTop(&drop_v)?;
-                if animate {
-                    let vis: windows::UI::Composition::Visual = drop_v.cast()?;
-                    let _ = loop_scalar_anim(
-                        c,
-                        &vis,
-                        h!("Offset.Y"),
-                        LoopAnim {
-                            from: -rh * s,
-                            mid: card_h * 0.5,
-                            to: card_h + 12.0 * s,
-                            duration_ms: dur,
-                            delay_ms: delay,
-                            linear: true,
-                        },
-                    );
-                    let _ = loop_scalar_anim(
-                        c,
-                        &vis,
-                        h!("Offset.X"),
-                        LoopAnim {
-                            from: rx * s,
-                            mid: (rx - 9.0) * s,
-                            to: (rx - 18.0) * s,
-                            duration_ms: dur,
-                            delay_ms: delay,
-                            linear: true,
-                        },
-                    );
-                }
-            }
-            if glyph == WeatherGlyph::Storm && animate {
-                let flash = c.CreateSpriteVisual()?;
-                flash.SetSize(Vector2::new(card_w, card_h))?;
-                flash.SetBrush(&c.CreateColorBrushWithColor(rgba(235, 244, 255, 76))?)?;
-                flash.SetOpacity(0.0)?;
-                children.InsertAtTop(&flash)?;
-                let anim = c.CreateScalarKeyFrameAnimation()?;
-                anim.SetDuration(TimeSpan {
-                    Duration: 4200 * 10_000,
-                })?;
-                anim.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-                anim.InsertKeyFrame(0.0, 0.0)?;
-                anim.InsertKeyFrame(0.76, 0.0)?;
-                anim.InsertKeyFrame(0.79, 0.65)?;
-                anim.InsertKeyFrame(0.83, 0.05)?;
-                anim.InsertKeyFrame(0.86, 0.45)?;
-                anim.InsertKeyFrame(0.92, 0.0)?;
-                anim.InsertKeyFrame(1.0, 0.0)?;
-                flash.StartAnimation(h!("Opacity"), &anim)?;
-            }
-        }
-        WeatherGlyph::Snow => {
-            for (idx, (fx, sz, dur, delay)) in [
-                (28.0, 4.5, 2400, 0),
-                (76.0, 3.5, 2800, 500),
-                (122.0, 5.0, 2200, 1000),
-                (168.0, 4.0, 2600, 300),
-                (212.0, 3.5, 3000, 1400),
-                (258.0, 4.5, 2500, 750),
-                (312.0, 4.0, 2700, 1200),
-                (352.0, 3.5, 2300, 400),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let flake = add_ellipse(sz * s, sz * s, rgba(255, 255, 255, 165))?;
-                flake.SetOffset(Vector3::new(fx * s, -8.0 * s, 0.0))?;
-                children.InsertAtTop(&flake)?;
-                if animate {
-                    let vis: windows::UI::Composition::Visual = flake.cast()?;
-                    let _ = loop_scalar_anim(
-                        c,
-                        &vis,
-                        h!("Offset.Y"),
-                        LoopAnim {
-                            from: -8.0 * s,
-                            mid: card_h * 0.5,
-                            to: card_h + 10.0 * s,
-                            duration_ms: dur,
-                            delay_ms: delay,
-                            linear: true,
-                        },
-                    );
-                    let sway = if idx % 2 == 0 { 8.0 } else { -8.0 };
-                    let _ = loop_scalar_anim(
-                        c,
-                        &vis,
-                        h!("Offset.X"),
-                        LoopAnim {
-                            from: fx * s,
-                            mid: (fx + sway) * s,
-                            to: fx * s,
-                            duration_ms: dur,
-                            delay_ms: delay,
-                            linear: false,
-                        },
-                    );
-                }
-            }
-        }
-        WeatherGlyph::Cloud | WeatherGlyph::Fog | WeatherGlyph::Unknown => {}
-    }
-
-    if matches!(
-        glyph,
-        WeatherGlyph::PartlyCloudy
-            | WeatherGlyph::Cloud
-            | WeatherGlyph::Fog
-            | WeatherGlyph::NightCloud
-    ) {
-        let wisp_alpha = match glyph {
-            WeatherGlyph::Fog => 58,
-            WeatherGlyph::Cloud => 46,
-            _ => 34,
-        };
-        let wisp_color = if light {
-            rgba(255, 255, 255, wisp_alpha + 20)
-        } else {
-            rgba(230, 242, 255, wisp_alpha)
-        };
-        for (y, w, h, start_x, end_x, dur, delay) in [
-            (10.0, 126.0, 28.0, -70.0, 390.0, 15000, 0),
-            (54.0, 154.0, 32.0, -110.0, 390.0, 19000, 4500),
-            (28.0, 96.0, 22.0, -50.0, 390.0, 12500, 7000),
-        ] {
-            let cloud = add_ellipse(w * s, h * s, wisp_color)?;
-            cloud.SetOffset(Vector3::new(80.0 * s, y * s, 0.0))?;
-            children.InsertAtTop(&cloud)?;
-            if animate {
-                let vis: windows::UI::Composition::Visual = cloud.cast()?;
+                let vis: windows::UI::Composition::Visual = drop_v.cast()?;
+                let _ = loop_scalar_anim(
+                    c,
+                    &vis,
+                    h!("Offset.Y"),
+                    LoopAnim {
+                        from: -rh * s,
+                        mid: card_h * 0.5,
+                        to: card_h + 10.0 * s,
+                        duration_ms: dur,
+                        delay_ms: delay,
+                        linear: true,
+                    },
+                );
                 let _ = loop_scalar_anim(
                     c,
                     &vis,
                     h!("Offset.X"),
                     LoopAnim {
-                        from: start_x * s,
-                        mid: ((start_x + end_x) * 0.5) * s,
-                        to: end_x * s,
+                        from: rx * s,
+                        mid: (rx - 7.0) * s,
+                        to: (rx - 14.0) * s,
                         duration_ms: dur,
                         delay_ms: delay,
                         linear: true,
@@ -505,6 +413,50 @@ fn add_hero_sky_effects(
                 );
             }
         }
+        WeatherGlyph::Snow if animate => {
+            for (idx, (fx, sz, dur, delay)) in [
+                (148.0, 3.0, 2800, 0),
+                (174.0, 2.5, 3200, 620),
+                (198.0, 3.2, 2600, 1240),
+                (218.0, 2.4, 3000, 420),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let flake = add_dot(sz * s, rgba(244, 250, 255, 130))?;
+                flake.SetOffset(Vector3::new(fx * s, -6.0 * s, 0.0))?;
+                children.InsertAtTop(&flake)?;
+                let vis: windows::UI::Composition::Visual = flake.cast()?;
+                let _ = loop_scalar_anim(
+                    c,
+                    &vis,
+                    h!("Offset.Y"),
+                    LoopAnim {
+                        from: -6.0 * s,
+                        mid: card_h * 0.5,
+                        to: card_h + 8.0 * s,
+                        duration_ms: dur,
+                        delay_ms: delay,
+                        linear: true,
+                    },
+                );
+                let sway = if idx % 2 == 0 { 6.0 } else { -6.0 };
+                let _ = loop_scalar_anim(
+                    c,
+                    &vis,
+                    h!("Offset.X"),
+                    LoopAnim {
+                        from: fx * s,
+                        mid: (fx + sway) * s,
+                        to: fx * s,
+                        duration_ms: dur,
+                        delay_ms: delay,
+                        linear: false,
+                    },
+                );
+            }
+        }
+        _ => {}
     }
 
     root.Children()?.InsertAtTop(&layer)?;
@@ -568,11 +520,34 @@ pub fn build_content(
     } else {
         rgba(255, 255, 255, 28)
     };
-    let hero_fill = match (data.glyph, light) {
-        (WeatherGlyph::Moon | WeatherGlyph::NightCloud, true) => rgba(44, 72, 132, 34),
-        (WeatherGlyph::Moon | WeatherGlyph::NightCloud, false) => rgba(34, 62, 118, 86),
-        (_, true) => rgba(42, 124, 212, 32),
-        (_, false) => rgba(38, 102, 178, 72),
+    let (hero_start, hero_end) = match (data.glyph, light) {
+        (WeatherGlyph::Moon | WeatherGlyph::NightCloud, true) => {
+            (rgba(52, 82, 146, 46), rgba(32, 54, 108, 30))
+        }
+        (WeatherGlyph::Moon | WeatherGlyph::NightCloud, false) => {
+            (rgba(28, 52, 104, 155), rgba(16, 30, 66, 130))
+        }
+        (WeatherGlyph::Cloud | WeatherGlyph::Fog, true) => {
+            (rgba(74, 106, 148, 42), rgba(56, 82, 118, 28))
+        }
+        (WeatherGlyph::Cloud | WeatherGlyph::Fog, false) => {
+            (rgba(48, 70, 98, 138), rgba(30, 44, 66, 118))
+        }
+        (WeatherGlyph::Rain | WeatherGlyph::Storm, true) => {
+            (rgba(54, 92, 148, 46), rgba(38, 66, 116, 30))
+        }
+        (WeatherGlyph::Rain | WeatherGlyph::Storm, false) => {
+            (rgba(30, 56, 98, 148), rgba(18, 34, 64, 128))
+        }
+        (WeatherGlyph::Snow, true) => (rgba(82, 136, 198, 44), rgba(58, 106, 166, 28)),
+        (WeatherGlyph::Snow, false) => (rgba(46, 86, 138, 136), rgba(28, 58, 102, 116)),
+        (_, true) => (rgba(46, 132, 224, 48), rgba(26, 98, 188, 30)),
+        (_, false) => (rgba(32, 98, 178, 146), rgba(18, 62, 124, 124)),
+    };
+    let (hero_stat_fill, hero_stat_border) = if light {
+        (rgba(255, 255, 255, 150), rgba(255, 255, 255, 210))
+    } else {
+        (rgba(255, 255, 255, 18), rgba(255, 255, 255, 34))
     };
     let pill_fill = if light {
         rgba(0, 0, 0, 18)
@@ -616,10 +591,19 @@ pub fn build_content(
         p.text(data.status, (244.0, 40.0), 152.0, 10.0, false, 0.62)?;
     }
 
-    // 2. Hero Current Weather Glass Card + live ambient weather animation layer
-    p.rounded(18.0, 64.0, 380.0, 98.0, 16.0, hero_fill, Some(card_border))?;
+    // 2. Hero Current Weather Glass Card + crisp gradient + subtle ambient sky layer
+    p.rounded_gradient(
+        18.0,
+        64.0,
+        380.0,
+        98.0,
+        16.0,
+        hero_start,
+        hero_end,
+        Some(card_border),
+    )?;
     add_hero_sky_effects(gfx, &content, s, data.glyph, light)?;
-    let hero_icon = p.icon_sprite(data.glyph, 30.0, 74.0, 58.0)?;
+    let hero_icon = p.icon_sprite(data.glyph, 28.0, 82.0, 62.0)?;
     if animations_enabled() {
         let icon_vis: windows::UI::Composition::Visual = hero_icon.cast()?;
         let _ = loop_scalar_anim(
@@ -627,27 +611,35 @@ pub fn build_content(
             &icon_vis,
             h!("Offset.Y"),
             LoopAnim {
-                from: 72.0 * s,
-                mid: 76.0 * s,
-                to: 72.0 * s,
-                duration_ms: 3200,
+                from: 80.5 * s,
+                mid: 83.5 * s,
+                to: 80.5 * s,
+                duration_ms: 3400,
                 delay_ms: 0,
                 linear: false,
             },
         );
     }
     content.Children()?.InsertAtTop(&hero_icon)?;
-    p.text(&data.degrees, (96.0, 68.0), 130.0, 42.0, false, 1.0)?;
-    p.text(data.condition, (30.0, 134.0), 198.0, 12.5, true, 0.94)?;
+    p.text(&data.degrees, (98.0, 72.0), 126.0, 38.0, false, 1.0)?;
+    p.text(data.condition, (100.0, 123.0), 132.0, 12.5, true, 0.95)?;
 
     // Side-by-side wind & feels-like micro stat pills inside Hero card
     for (py, label, val) in [
         (74.0, words.wind, data.wind.as_str()),
-        (114.0, words.feels, data.feels.as_str()),
+        (116.0, words.feels, data.feels.as_str()),
     ] {
-        p.rounded(236.0, py, 148.0, 34.0, 10.0, card_fill, Some(card_border))?;
-        p.text(label, (245.0, py + 4.0), 130.0, 9.5, false, 0.64)?;
-        p.text(val, (245.0, py + 16.0), 130.0, 11.5, true, 0.96)?;
+        p.rounded(
+            238.0,
+            py,
+            146.0,
+            36.0,
+            10.0,
+            hero_stat_fill,
+            Some(hero_stat_border),
+        )?;
+        p.text(label, (248.0, py + 4.0), 126.0, 9.5, false, 0.68)?;
+        p.text(val, (248.0, py + 17.0), 126.0, 11.5, true, 0.98)?;
     }
 
     if context.has_data {
