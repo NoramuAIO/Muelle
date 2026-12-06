@@ -138,6 +138,7 @@ mod tests {
                 placement: Placement {
                     bounds: anchor,
                     compact: false,
+                    edge: muelle_core::frame::DockEdge::Bottom,
                 },
                 screen,
                 look,

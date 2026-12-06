@@ -25,7 +25,7 @@ use super::{
     MONITOR_TIMER, MUSIC_FOCUS_LOST, MirrorEvent, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER,
     POINTER_TIMER, PROGRESS_TIMER, REGISTRY_CHANGED, SPI_SETWORKAREA, STATUS_CHANGED, TICK,
     TICK_PENDING, TRACK_GAP_TIMER, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED,
-    VOLUME_CAPTURE_LOST, VOLUME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    VOLUME_CAPTURE_LOST, VOLUME_HUD_TIMER, VOLUME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
 };
 
 /// Where a bar's window takes the pointer and where its popup's hook sees a
@@ -142,6 +142,7 @@ pub(super) unsafe extern "system" fn mirror_proc(
         WM_TIMER if w.0 == PANEL_CLOSE_TIMER => MirrorEvent::FinishPanelClose(None),
         WM_TIMER if w.0 == HIDE_ANIMATION_TIMER => MirrorEvent::FinishHide(None),
         WM_TIMER if w.0 == VOLUME_TIMER => MirrorEvent::VolumeFlush,
+        WM_TIMER if w.0 == VOLUME_HUD_TIMER => MirrorEvent::VolumeHudTick,
         WM_TIMER if w.0 == PROGRESS_TIMER => MirrorEvent::ProgressTick,
         HIDE_ANIMATION_DONE => MirrorEvent::FinishHide(Some(w.0)),
         PANEL_CLOSE_DONE => MirrorEvent::FinishPanelClose(Some(w.0)),
@@ -233,6 +234,7 @@ pub(super) unsafe extern "system" fn bar_proc(
         WM_TIMER if w.0 == POINTER_TIMER => app::menu_bar_check_pointer(),
         WM_TIMER if w.0 == ISLAND_HOVER_TIMER => app::menu_bar_island_hover_tick(),
         WM_TIMER if w.0 == VOLUME_TIMER => app::menu_bar_volume_flush(),
+        WM_TIMER if w.0 == VOLUME_HUD_TIMER => app::menu_bar_volume_hud_tick(),
         WM_TIMER if w.0 == PROGRESS_TIMER => app::menu_bar_progress_tick(),
         WM_TIMER if w.0 == MONITOR_TIMER => app::menu_bar_monitor_tick(),
         WM_TIMER if w.0 == TRACK_GAP_TIMER => app::menu_bar_media_changed(),

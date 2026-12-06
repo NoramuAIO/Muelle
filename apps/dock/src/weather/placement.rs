@@ -9,6 +9,7 @@ use windows::Win32::Foundation::RECT;
 pub struct Placement {
     pub bounds: RECT,
     pub compact: bool,
+    pub edge: DockEdge,
 }
 
 fn length(icon: f32, edge: DockEdge) -> f32 {
@@ -19,7 +20,8 @@ fn length(icon: f32, edge: DockEdge) -> f32 {
 /// weather pill.
 #[must_use]
 pub fn extra_length(icon: f32, edge: DockEdge, hover_scale: f32) -> f32 {
-    length(icon, edge) * (hover_scale.clamp(1.0, 1.25) - 1.0)
+    let max_scale = if edge.is_vertical() { 1.10 } else { 1.25 };
+    length(icon, edge) * (hover_scale.clamp(1.0, max_scale) - 1.0)
 }
 
 /// Reserve space before fitting/centering the Dock. No artificial app slot is
@@ -63,6 +65,7 @@ pub fn place(
             bottom: (rect.y + dy).round() as i32 + rect.height.round() as i32,
         },
         compact: frame.edge.is_vertical(),
+        edge: frame.edge,
     })
 }
 

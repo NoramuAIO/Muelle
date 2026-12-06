@@ -403,6 +403,7 @@ impl App {
             hiding_opacity: bar_hides
                 .then_some(self.config.menu_bar_hiding_opacity)
                 .flatten(),
+            right_items: self.detailed.menubar.right_items,
         };
         if !self.config.menu_bar {
             self.menubar = None;

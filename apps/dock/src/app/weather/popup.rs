@@ -159,6 +159,37 @@ impl App {
         };
         match action {
             Action::Close => self.close_weather_popup(),
+            Action::OpenSettings => {
+                self.close_weather_popup();
+                self.render()?;
+                return Ok(Some(Outside::OpenWeatherSettings));
+            }
+            Action::ToggleUnit => {
+                let next_unit = match self.config.weather_temperature_unit {
+                    muelle_config::WeatherTemperatureUnit::Celsius => {
+                        muelle_config::WeatherTemperatureUnit::Fahrenheit
+                    }
+                    muelle_config::WeatherTemperatureUnit::Fahrenheit => {
+                        muelle_config::WeatherTemperatureUnit::Celsius
+                    }
+                };
+                self.config.weather_temperature_unit = next_unit;
+                self.sync_weather();
+                self.sync_weather_popup();
+                if let Ok(val) = serde_json::to_value(next_unit) {
+                    std::thread::Builder::new()
+                        .name("muelle-weather-unit".into())
+                        .spawn(move || {
+                            let mut patch = serde_json::Map::new();
+                            patch.insert("weatherTemperatureUnit".into(), val);
+                            let _ = muelle_config::update_preferences(
+                                &muelle_config::default_path(),
+                                patch,
+                            );
+                        })
+                        .ok();
+                }
+            }
             Action::Select(selection) => {
                 let Some(context) = self.weather_popup_context() else {
                     return Ok(None);

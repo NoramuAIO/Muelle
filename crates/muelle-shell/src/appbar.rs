@@ -73,6 +73,12 @@ pub struct AppBar {
 }
 
 impl AppBar {
+    /// Whether this bar has an active, accepted system AppBar reservation.
+    #[must_use]
+    pub fn is_reserved(&self) -> bool {
+        self.reserved.is_some()
+    }
+
     /// Registers `hwnd` as an AppBar. Notifications are sent to that window
     /// using `callback`, with the notification code in `wParam`.
     #[must_use]

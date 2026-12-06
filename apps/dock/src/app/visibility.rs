@@ -565,6 +565,24 @@ impl App {
                 tracker::keep_maximized_below(front, strip);
             }
         }
+        if !self.config.hides_automatically() && !fullscreen {
+            if let Some(appbar) = &mut self.appbar
+                && !appbar.is_reserved()
+                && let Some((edge, strip_rect, strip_screen)) = self.dock_clearance
+            {
+                let thickness = match edge {
+                    muelle_shell::appbar::Edge::Bottom => strip_rect.bottom - strip_rect.top,
+                    muelle_shell::appbar::Edge::Left | muelle_shell::appbar::Edge::Right => {
+                        strip_rect.right - strip_rect.left
+                    }
+                    muelle_shell::appbar::Edge::Top => 0,
+                };
+                appbar.reserve(edge, strip_screen, thickness);
+            }
+            if let Some((edge, strip, screen)) = self.dock_clearance {
+                tracker::keep_maximized_clear_of_dock(front, edge, strip, screen);
+            }
+        }
         // Windows sometimes omits the shell event when a full-screen app
         // closes or switches desktops. Poll only while our UI is hidden.
         // SAFETY: `self.input` is a live window on this UI thread.

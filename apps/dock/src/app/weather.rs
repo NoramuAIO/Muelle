@@ -649,6 +649,24 @@ impl App {
             return Ok(None);
         }
         let r = card.key.placement.bounds;
+        let placement = self
+            .stage
+            .as_ref()
+            .map_or(crate::menu::Placement::Above, super::Stage::menu_placement);
+        let anchor = match placement {
+            crate::menu::Placement::Left => POINT {
+                x: r.left,
+                y: (r.top + r.bottom) / 2,
+            },
+            crate::menu::Placement::Right => POINT {
+                x: r.right,
+                y: (r.top + r.bottom) / 2,
+            },
+            _ => POINT {
+                x: (r.left + r.right) / 2,
+                y: r.top,
+            },
+        };
         let text = weather::text::text(card.key.language);
         let mut items = vec![MenuItem::Header(text.title.to_owned())];
         if let Some(cache) = self.weather.service.cached(Instant::now()) {
@@ -675,11 +693,8 @@ impl App {
             gfx: self.gfx.clone(),
             target: MenuTarget::Weather,
             items,
-            anchor: POINT {
-                x: (r.left + r.right) / 2,
-                y: r.top,
-            },
-            placement: menu::Placement::Above,
+            anchor,
+            placement,
             look: card.key.look,
         })))
     }

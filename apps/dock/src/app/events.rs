@@ -141,6 +141,7 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
         app.start_menu = None;
         let _ = app.hide_if_unused();
         let custom_nc = app.config.menu_bar_notification_center;
+        let custom_wt = app.win_tab_active();
         let custom_cc = app.config.menu_bar_control_center
             && app.detailed.control_center.enabled
             && app.detailed.menubar.replace_quick_settings;
@@ -155,6 +156,10 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
                     anchor,
                     look: crate::appearance::menu_bar(),
                 }));
+            }
+            if custom_wt && bar.task_view_anchor(x, y) {
+                bar.dismiss_island(&app.gfx)?;
+                return Ok(Some(Outside::ToggleTaskView));
             }
             if acc_popup
                 && let Some((screen, anchor_x, bar_bottom)) = bar.accessory_widget_anchor(x, y)
@@ -215,6 +220,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
         let _ = app.hide_if_unused();
         let menu_open = app.menu_open;
         let custom_nc = app.config.menu_bar_notification_center;
+        let custom_wt = app.win_tab_active();
         let custom_cc = app.config.menu_bar_control_center
             && app.detailed.control_center.enabled
             && app.detailed.menubar.replace_quick_settings;
@@ -251,6 +257,10 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                                 anchor,
                                 look: crate::appearance::menu_bar(),
                             }));
+                        }
+                        if custom_wt && bar.task_view_anchor(x, y) {
+                            bar.dismiss_island(&gfx)?;
+                            return Ok(Some(Outside::ToggleTaskView));
                         }
                         if acc_popup
                             && let Some((screen, anchor_x, bar_bottom)) =
@@ -298,6 +308,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 MirrorEvent::FinishPanelClose(epoch) => bar.finish_panel_close(&gfx, epoch)?,
                 MirrorEvent::Scroll(point, delta) => used = bar.scroll_at(&gfx, point, delta)?,
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
+                MirrorEvent::VolumeHudTick => bar.volume_hud_tick(&gfx)?,
                 MirrorEvent::ProgressTick => bar.progress_tick(&gfx)?,
                 MirrorEvent::Dismiss => bar.dismiss_island(&gfx)?,
             }
@@ -343,6 +354,13 @@ pub fn menu_bar_slider_release(point: Option<(f32, f32)>) -> bool {
 pub fn menu_bar_volume_flush() {
     with_app("volumen", |app| match &mut app.menubar {
         Some(bar) => bar.flush_volume(),
+        None => Ok(()),
+    });
+}
+
+pub fn menu_bar_volume_hud_tick() {
+    with_app("volumen", |app| match &mut app.menubar {
+        Some(bar) => bar.volume_hud_tick(&app.gfx),
         None => Ok(()),
     });
 }

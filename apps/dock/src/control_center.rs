@@ -1,6 +1,7 @@
 //! Redesigned Muelle Control Center (Quick Settings), replacing Windows' native
-//! Quick Settings flyout with Muelle glass surfaces, optional separated Now Playing
-//! media card above, Sound Output switcher, Project mode selector, and Accessibility menu.
+//! Quick Settings flyout with sleek frosted Bento glass surfaces, compact header
+//! controls, integrated audio capsule with live volume feedback, separated Now Playing
+//! media banner above, Sound Output switcher, Project mode selector, and Accessibility menu.
 
 use std::{sync::Arc, thread};
 
@@ -10,12 +11,16 @@ use muelle_shell::{
     control_center::{self as cc, ProjectMode, QuickSettingsSnapshot},
     icons::IconImage,
     launcher,
-    system::accent_color,
+    system::{self, accent_color},
 };
 use windows::{
+    Foundation::TimeSpan,
     UI::{
         Color,
-        Composition::{ContainerVisual, Desktop::DesktopWindowTarget},
+        Composition::{
+            CompositionRoundedRectangleGeometry, ContainerVisual, Desktop::DesktopWindowTarget,
+            SpriteVisual, VisualCollection,
+        },
     },
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -34,7 +39,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, Interface, w},
+    core::{BOOL, Interface, h, w},
 };
 use windows_numerics::{Vector2, Vector3};
 
@@ -45,8 +50,8 @@ use crate::{
     media::Control as MediaControl,
     scene::Theme,
     start_menu::{
-        ACTION_CLOSE, ACTION_PRESS_FLAG, DecodedEvent, add_rounded_box, add_sprite, contains,
-        decode_event, is_dark_rgb, post_window_event, rect_f,
+        ACTION_CLOSE, ACTION_PRESS_FLAG, DecodedEvent, add_sprite, contains, decode_event,
+        is_dark_rgb, post_window_event, rect_f,
     },
     strings,
 };
@@ -61,7 +66,16 @@ static LAST_BT_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 const ACTION_MOVE_FLAG: isize = 0x5_0000_0000;
 const SCREEN_MARGIN: f32 = 12.0;
 const BAR_GAP: f32 = 8.0;
-const CARD_GAP: f32 = 10.0;
+const CARD_GAP: f32 = 8.0;
+const OPEN_ANIM_MS: i64 = 180;
+const PAGE_ANIM_MS: i64 = 165;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingAnimation {
+    Open,
+    SlideForward,
+    SlideBack,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaCardInfo {
@@ -121,12 +135,16 @@ pub struct ControlLayout {
     pub bounds: RECT,
     pub width: f32,
     pub media_card: Option<RECT>,
+    pub media_art: Option<RECT>,
     pub media_prev: Option<RECT>,
     pub media_play: Option<RECT>,
     pub media_next: Option<RECT>,
     pub main_card: RECT,
+    pub header_rect: Option<RECT>,
     pub back_btn: Option<RECT>,
     pub tiles: Vec<(RECT, QuickTileKind)>,
+    pub volume_card: Option<RECT>,
+    pub volume_pct_anchor: Option<POINT>,
     pub volume_row: Option<VolumeWidgets>,
     pub sub_rows: Vec<(RECT, ControlAction)>,
     pub settings_btn: Option<RECT>,
@@ -194,113 +212,181 @@ impl ControlLayout {
         bluetooth_available: bool,
     ) -> Self {
         let px = |v: f32| (v * scale).round();
-        let w = px(cfg.width_px).min((screen.right - screen.left - 24).max(280) as f32);
-        let pad = px(14.0);
-        let gap = px(8.0);
+        let w = px(cfg.width_px).min((screen.right - screen.left - 24).max(264) as f32);
+        let pad = px(12.0);
+        let gap = px(7.0);
         let mut y = 0.0f32;
         let mut hits = Vec::new();
 
-        // Optional separated media card right above main control card
-        let (media_card, media_prev, media_play, media_next) = if cfg.show_media_card && has_media {
-            let mh = px(112.0);
-            let card = rect_f(0.0, y, w, mh);
-            let btn_s = px(32.0);
-            let btn_y = y + mh - btn_s - px(12.0);
-            let cx = w * 0.5;
-            let play = rect_f(cx - btn_s * 0.5, btn_y, btn_s, btn_s);
-            let prev = rect_f(play.left as f32 - btn_s - px(18.0), btn_y, btn_s, btn_s);
-            let next = rect_f(play.right as f32 + px(18.0), btn_y, btn_s, btn_s);
-            hits.push(HitZone {
-                rect: prev,
-                action: ControlAction::MediaPrev,
-            });
-            hits.push(HitZone {
-                rect: play,
-                action: ControlAction::MediaPlayPause,
-            });
-            hits.push(HitZone {
-                rect: next,
-                action: ControlAction::MediaNext,
-            });
-            y += mh + px(CARD_GAP);
-            (Some(card), Some(prev), Some(play), Some(next))
-        } else {
-            (None, None, None, None)
-        };
+        // 1. Optional sleek frosted Now Playing banner right above the main card.
+        let (media_card, media_art, media_prev, media_play, media_next) =
+            if cfg.show_media_card && has_media {
+                let mh = px(84.0);
+                let card = rect_f(0.0, y, w, mh);
+                let art_s = px(56.0);
+                let art = rect_f(pad, y + (mh - art_s) * 0.5, art_s, art_s);
+                let btn_s = px(26.0);
+                let play_s = px(28.0);
+                let btn_gap = px(5.0);
+                let next_x = w - pad - btn_s;
+                let play_x = next_x - btn_gap - play_s;
+                let prev_x = play_x - btn_gap - btn_s;
+                let btn_y = y + mh - pad - play_s + px(2.0);
+                let side_btn_y = btn_y + (play_s - btn_s) * 0.5;
+                let prev = rect_f(prev_x, side_btn_y, btn_s, btn_s);
+                let play = rect_f(play_x, btn_y, play_s, play_s);
+                let next = rect_f(next_x, side_btn_y, btn_s, btn_s);
+                hits.push(HitZone {
+                    rect: prev,
+                    action: ControlAction::MediaPrev,
+                });
+                hits.push(HitZone {
+                    rect: play,
+                    action: ControlAction::MediaPlayPause,
+                });
+                hits.push(HitZone {
+                    rect: next,
+                    action: ControlAction::MediaNext,
+                });
+                y += mh + px(CARD_GAP);
+                (Some(card), Some(art), Some(prev), Some(play), Some(next))
+            } else {
+                (None, None, None, None, None)
+            };
 
         let main_top = y;
         let mut cy = main_top + pad;
+        let mut header_rect = None;
         let mut back_btn = None;
         let mut tiles = Vec::new();
+        let mut volume_card = None;
+        let mut volume_pct_anchor = None;
         let mut volume_row = None;
         let mut sub_rows = Vec::new();
         let mut settings_btn = None;
 
         match page {
             ControlPage::Main => {
-                let mut active_kinds = Vec::new();
-                if cfg.show_accessibility {
-                    active_kinds.push(QuickTileKind::Accessibility);
-                }
-                if cfg.show_energy_saver {
-                    active_kinds.push(QuickTileKind::EnergySaver);
-                }
-                if cfg.show_live_captions {
-                    active_kinds.push(QuickTileKind::LiveCaptions);
-                }
-                if cfg.show_night_light {
-                    active_kinds.push(QuickTileKind::NightLight);
-                }
-                if cfg.show_nearby_sharing {
-                    active_kinds.push(QuickTileKind::NearbySharing);
-                }
-                if cfg.show_project {
-                    active_kinds.push(QuickTileKind::Project);
-                }
+                // Compact status + settings header bar
+                let hdr_h = px(26.0);
+                header_rect = Some(rect_f(pad, cy, w - 2.0 * pad, hdr_h));
+                let gear_s = px(26.0);
+                let gear = rect_f(w - pad - gear_s, cy, gear_s, gear_s);
+                hits.push(HitZone {
+                    rect: gear,
+                    action: ControlAction::OpenSettings,
+                });
+                settings_btn = Some(gear);
+                cy += hdr_h + px(9.0);
+
+                // Top connectivity hero strip (only when hardware radios exist)
+                let mut radio_kinds = Vec::with_capacity(2);
                 if cfg.show_wifi && wifi_available {
-                    active_kinds.push(QuickTileKind::Wifi);
+                    radio_kinds.push(QuickTileKind::Wifi);
                 }
                 if cfg.show_bluetooth && bluetooth_available {
-                    active_kinds.push(QuickTileKind::Bluetooth);
+                    radio_kinds.push(QuickTileKind::Bluetooth);
                 }
-
-                if !active_kinds.is_empty() {
-                    let cols = 3usize;
+                if !radio_kinds.is_empty() {
+                    let cols = radio_kinds.len();
                     let tile_w = (w - 2.0 * pad - (cols as f32 - 1.0) * gap) / cols as f32;
-                    let tile_h = px(64.0);
-                    for (idx, kind) in active_kinds.iter().enumerate() {
-                        let col = idx % cols;
-                        let row = idx / cols;
-                        let tx = pad + col as f32 * (tile_w + gap);
-                        let ty = cy + row as f32 * (tile_h + gap);
-                        let rect = rect_f(tx, ty, tile_w, tile_h);
+                    let tile_h = px(46.0);
+                    for (idx, kind) in radio_kinds.iter().enumerate() {
+                        let tx = pad + idx as f32 * (tile_w + gap);
+                        let rect = rect_f(tx, cy, tile_w, tile_h);
                         let action = match kind {
                             QuickTileKind::Wifi => ControlAction::ToggleWifi,
                             QuickTileKind::Bluetooth => ControlAction::ToggleBluetooth,
+                            _ => unreachable!(),
+                        };
+                        tiles.push((rect, *kind));
+                        hits.push(HitZone { rect, action });
+                    }
+                    cy += tile_h + px(8.0);
+                }
+
+                // Bento 2-column quick controls
+                let mut quick_kinds = Vec::new();
+                if cfg.show_night_light {
+                    quick_kinds.push(QuickTileKind::NightLight);
+                }
+                if cfg.show_energy_saver {
+                    quick_kinds.push(QuickTileKind::EnergySaver);
+                }
+                if cfg.show_live_captions {
+                    quick_kinds.push(QuickTileKind::LiveCaptions);
+                }
+                if cfg.show_nearby_sharing {
+                    quick_kinds.push(QuickTileKind::NearbySharing);
+                }
+                if cfg.show_project {
+                    quick_kinds.push(QuickTileKind::Project);
+                }
+                if cfg.show_accessibility {
+                    quick_kinds.push(QuickTileKind::Accessibility);
+                }
+
+                if !quick_kinds.is_empty() {
+                    let cols = 2usize;
+                    let tile_w = (w - 2.0 * pad - (cols as f32 - 1.0) * gap) / cols as f32;
+                    let tile_h = px(42.0);
+                    for (idx, kind) in quick_kinds.iter().enumerate() {
+                        let col = idx % cols;
+                        let row = idx / cols;
+                        let span_full =
+                            idx + 1 == quick_kinds.len() && quick_kinds.len() % cols == 1;
+                        let tx = pad + col as f32 * (tile_w + gap);
+                        let ty = cy + row as f32 * (tile_h + gap);
+                        let tw = if span_full { w - 2.0 * pad } else { tile_w };
+                        let rect = rect_f(tx, ty, tw, tile_h);
+                        let action = match kind {
                             QuickTileKind::NightLight => ControlAction::ToggleNightLight,
                             QuickTileKind::EnergySaver => ControlAction::ToggleEnergySaver,
                             QuickTileKind::LiveCaptions => ControlAction::ToggleLiveCaptions,
                             QuickTileKind::NearbySharing => ControlAction::ToggleNearbySharing,
                             QuickTileKind::Project => ControlAction::OpenProjectPage,
                             QuickTileKind::Accessibility => ControlAction::OpenAccessibilityPage,
+                            QuickTileKind::Wifi | QuickTileKind::Bluetooth => unreachable!(),
                         };
                         tiles.push((rect, *kind));
                         hits.push(HitZone { rect, action });
                     }
-                    let rows = active_kinds.len().div_ceil(cols);
-                    cy += rows as f32 * tile_h + rows.saturating_sub(1) as f32 * gap + px(14.0);
+                    let rows = quick_kinds.len().div_ceil(cols);
+                    cy += rows as f32 * tile_h + rows.saturating_sub(1) as f32 * gap + px(9.0);
                 }
 
+                // Integrated Bento sound capsule
                 if cfg.show_volume_slider {
-                    let row_h = px(34.0);
-                    let mute_btn = rect_f(pad, cy + px(2.0), px(30.0), px(30.0));
-                    let output_btn = cfg
-                        .show_sound_output
-                        .then(|| rect_f(w - pad - px(32.0), cy + px(2.0), px(32.0), px(30.0)));
+                    let card_h = px(58.0);
+                    let card = rect_f(pad, cy, w - 2.0 * pad, card_h);
+                    volume_card = Some(card);
+                    volume_pct_anchor = Some(POINT {
+                        x: card.right - px(12.0) as i32,
+                        y: card.top + px(8.0) as i32,
+                    });
+                    let row_y = cy + px(24.0);
+                    let row_h = px(28.0);
+                    let btn_s = px(26.0);
+                    let inner_pad = px(10.0);
+                    let mute_btn =
+                        rect_f(card.left as f32 + inner_pad, row_y + px(1.0), btn_s, btn_s);
+                    let output_btn = cfg.show_sound_output.then(|| {
+                        rect_f(
+                            card.right as f32 - inner_pad - btn_s,
+                            row_y + px(1.0),
+                            btn_s,
+                            btn_s,
+                        )
+                    });
                     let track_left = mute_btn.right as f32 + px(8.0);
-                    let track_right = output_btn.map_or(w - pad, |r| r.left as f32 - px(8.0));
-                    let track_rect =
-                        rect_f(track_left, cy, (track_right - track_left).max(60.0), row_h);
+                    let track_right = output_btn
+                        .map_or(card.right as f32 - inner_pad, |r| r.left as f32 - px(8.0));
+                    let track_rect = rect_f(
+                        track_left,
+                        row_y,
+                        (track_right - track_left).max(60.0),
+                        row_h,
+                    );
                     hits.push(HitZone {
                         rect: mute_btn,
                         action: ControlAction::ToggleMute,
@@ -316,21 +402,14 @@ impl ControlLayout {
                         track_rect,
                         output_btn,
                     });
-                    cy += row_h + px(10.0);
+                    cy += card_h + pad;
+                } else {
+                    cy += px(2.0);
                 }
-
-                let footer_h = px(32.0);
-                let gear = rect_f(w - pad - px(28.0), cy + px(2.0), px(28.0), px(28.0));
-                hits.push(HitZone {
-                    rect: gear,
-                    action: ControlAction::OpenSettings,
-                });
-                settings_btn = Some(gear);
-                cy += footer_h + px(4.0);
             }
             ControlPage::SoundOutput => {
-                let hdr_h = px(34.0);
-                let back = rect_f(pad, cy, px(30.0), px(30.0));
+                let hdr_h = px(32.0);
+                let back = rect_f(pad, cy, px(28.0), px(28.0));
                 hits.push(HitZone {
                     rect: back,
                     action: ControlAction::BackToMain,
@@ -345,11 +424,11 @@ impl ControlLayout {
                     sub_rows.push((rect, ControlAction::SelectAudioOutput(i.to_string())));
                     cy += rh + px(6.0);
                 }
-                cy += px(4.0);
+                cy += px(6.0);
             }
             ControlPage::Project => {
-                let hdr_h = px(34.0);
-                let back = rect_f(pad, cy, px(30.0), px(30.0));
+                let hdr_h = px(32.0);
+                let back = rect_f(pad, cy, px(28.0), px(28.0));
                 hits.push(HitZone {
                     rect: back,
                     action: ControlAction::BackToMain,
@@ -374,11 +453,11 @@ impl ControlLayout {
                     sub_rows.push((rect, action));
                     cy += rh + px(6.0);
                 }
-                cy += px(4.0);
+                cy += px(6.0);
             }
             ControlPage::Accessibility => {
-                let hdr_h = px(34.0);
-                let back = rect_f(pad, cy, px(30.0), px(30.0));
+                let hdr_h = px(32.0);
+                let back = rect_f(pad, cy, px(28.0), px(28.0));
                 hits.push(HitZone {
                     rect: back,
                     action: ControlAction::BackToMain,
@@ -404,11 +483,11 @@ impl ControlLayout {
                     sub_rows.push((rect, action));
                     cy += rh + px(6.0);
                 }
-                cy += px(4.0);
+                cy += px(6.0);
             }
         }
 
-        let main_h = (cy - main_top).max(px(140.0));
+        let main_h = (cy - main_top).max(px(120.0));
         let main_card = rect_f(0.0, main_top, w, main_h);
         let total_h = main_top + main_h;
 
@@ -433,12 +512,16 @@ impl ControlLayout {
             },
             width: w,
             media_card,
+            media_art,
             media_prev,
             media_play,
             media_next,
             main_card,
+            header_rect,
             back_btn,
             tiles,
+            volume_card,
+            volume_pct_anchor,
             volume_row,
             sub_rows,
             settings_btn,
@@ -487,6 +570,22 @@ impl ControlLayout {
     }
 }
 
+struct LiveVolumeVisuals {
+    fill_geom: CompositionRoundedRectangleGeometry,
+    knob: SpriteVisual,
+    pct_holder: ContainerVisual,
+    mute_holder: ContainerVisual,
+    track_left: f32,
+    track_w: f32,
+    track_h: f32,
+    knob_y: f32,
+    knob_s: f32,
+    pct_anchor: POINT,
+    mute_rect: RECT,
+    ink: Ink,
+    last_muted: bool,
+}
+
 pub struct ControlCenter {
     hwnd: HWND,
     target: DesktopWindowTarget,
@@ -507,6 +606,8 @@ pub struct ControlCenter {
     pressed: Option<ControlAction>,
     dragging_volume: bool,
     layout: ControlLayout,
+    pending_anim: Option<PendingAnimation>,
+    live_volume: Option<LiveVolumeVisuals>,
 }
 
 impl ControlCenter {
@@ -578,6 +679,8 @@ impl ControlCenter {
             pressed: None,
             dragging_volume: false,
             layout,
+            pending_anim: Some(PendingAnimation::Open),
+            live_volume: None,
         };
         center.rebuild(gfx)?;
         center.show();
@@ -617,16 +720,24 @@ impl ControlCenter {
     }
 
     pub fn set_volume_state(&mut self, gfx: &Gfx, percent: u8, muted: bool) -> Result<()> {
-        if self.volume_percent != percent || self.volume_muted != muted {
-            self.volume_percent = percent;
-            self.volume_muted = muted;
-            self.rebuild(gfx)?;
+        if self.volume_percent == percent && self.volume_muted == muted {
+            return Ok(());
         }
-        Ok(())
+        self.volume_percent = percent;
+        self.volume_muted = muted;
+        if self.update_live_volume(gfx)? {
+            return Ok(());
+        }
+        self.rebuild(gfx)
     }
 
     pub fn set_page(&mut self, gfx: &Gfx, page: ControlPage) -> Result<()> {
         if self.page != page {
+            self.pending_anim = Some(if page == ControlPage::Main {
+                PendingAnimation::SlideBack
+            } else {
+                PendingAnimation::SlideForward
+            });
             self.page = page;
             self.rebuild(gfx)?;
             spawn_snapshot_read(self.hwnd);
@@ -661,10 +772,82 @@ impl ControlCenter {
             }
         }
         self.layout = next;
-        let root = self.build_visuals(gfx)?;
+        let (root, page_content, live_volume) = self.build_visuals(gfx)?;
+        self.live_volume = live_volume;
         self.target.SetRoot(&root)?;
         self.register_cursors();
+        if let Some(anim) = self.pending_anim.take()
+            && system::animations_enabled()
+        {
+            let target = match anim {
+                PendingAnimation::Open => &root,
+                PendingAnimation::SlideForward | PendingAnimation::SlideBack => &page_content,
+            };
+            let _ = animate_surface(gfx, target, self.scale, anim);
+        }
         Ok(())
+    }
+
+    fn update_live_volume(&mut self, gfx: &Gfx) -> Result<bool> {
+        let Some(live) = &mut self.live_volume else {
+            return Ok(false);
+        };
+        let frac = if self.volume_muted {
+            0.0
+        } else {
+            f32::from(self.volume_percent.min(100)) / 100.0
+        };
+        let min_fill = live.track_h.min(live.track_w);
+        let fill_w = (live.track_w * frac).max(min_fill).min(live.track_w);
+        live.fill_geom.SetSize(Vector2::new(fill_w, live.track_h))?;
+        let kx = (live.track_left + live.track_w * frac - live.knob_s * 0.5).clamp(
+            live.track_left,
+            live.track_left + live.track_w - live.knob_s,
+        );
+        live.knob.SetOffset(Vector3::new(kx, live.knob_y, 0.0))?;
+
+        let pct_children = live.pct_holder.Children()?;
+        pct_children.RemoveAll()?;
+        let pct_text = if self.volume_muted {
+            "0%".to_string()
+        } else {
+            format!("{}%", self.volume_percent.min(100))
+        };
+        let pb = gfx.text_brush_sized(&pct_text, self.scale, 11.0, true, live.ink)?;
+        add_sprite(
+            &gfx.compositor,
+            &pct_children,
+            &pb.brush,
+            (
+                live.pct_anchor.x as f32 - pb.width,
+                live.pct_anchor.y as f32,
+            ),
+            (pb.width, pb.height),
+            0.84,
+        )?;
+
+        if live.last_muted != self.volume_muted || (self.volume_percent == 0) != live.last_muted {
+            let is_muted = self.volume_muted || self.volume_percent == 0;
+            live.last_muted = is_muted;
+            let mute_children = live.mute_holder.Children()?;
+            mute_children.RemoveAll()?;
+            let glyph = if is_muted { '\u{E74F}' } else { '\u{E995}' };
+            let mg = gfx.glyph_brush(&[(glyph, 0.88)], self.scale, live.ink)?;
+            let mw = (live.mute_rect.right - live.mute_rect.left) as f32;
+            let mh = (live.mute_rect.bottom - live.mute_rect.top) as f32;
+            add_sprite(
+                &gfx.compositor,
+                &mute_children,
+                &mg.brush,
+                (
+                    live.mute_rect.left as f32 + (mw - mg.width) * 0.5,
+                    live.mute_rect.top as f32 + (mh - mg.height) * 0.5,
+                ),
+                (mg.width, mg.height),
+                0.92,
+            )?;
+        }
+        Ok(true)
     }
 
     fn register_cursors(&self) {
@@ -675,6 +858,9 @@ impl ControlCenter {
         if let Some(vr) = self.layout.volume_row {
             zones.push((vr.track_rect, HoverCursor::Hand));
             zones.push((vr.mute_btn, HoverCursor::Hand));
+            if let Some(out) = vr.output_btn {
+                zones.push((out, HoverCursor::Hand));
+            }
         }
         if let Some(r) = self.layout.back_btn {
             zones.push((r, HoverCursor::Hand));
@@ -732,7 +918,10 @@ impl ControlCenter {
         spawn_snapshot_read(self.hwnd);
     }
 
-    fn build_visuals(&self, gfx: &Gfx) -> Result<ContainerVisual> {
+    fn build_visuals(
+        &self,
+        gfx: &Gfx,
+    ) -> Result<(ContainerVisual, ContainerVisual, Option<LiveVolumeVisuals>)> {
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
@@ -745,100 +934,104 @@ impl ControlCenter {
         } else {
             [96, 205, 255]
         });
-        let accent_rgba = Color {
-            A: 240,
-            R: accent[0],
-            G: accent[1],
-            B: accent[2],
-        };
+        let accent_solid = rgba(accent[0], accent[1], accent[2], 242);
+        let accent_soft = rgba(
+            accent[0],
+            accent[1],
+            accent[2],
+            if theme.light { 38 } else { 58 },
+        );
+        let accent_border = rgba(accent[0], accent[1], accent[2], 145);
         let accent_ink = if is_dark_rgb(accent) {
             Ink::Light
         } else {
             Ink::Dark
         };
-        let tile_fill = if theme.light {
-            Color {
-                A: 20,
-                R: 18,
-                G: 22,
-                B: 28,
-            }
+        let bento_fill = if theme.light {
+            rgba(255, 255, 255, 118)
         } else {
-            Color {
-                A: 24,
-                R: 255,
-                G: 255,
-                B: 255,
-            }
+            rgba(255, 255, 255, 19)
+        };
+        let bento_pill = if theme.light {
+            rgba(18, 22, 28, 16)
+        } else {
+            rgba(255, 255, 255, 26)
+        };
+        let border_subtle = if theme.light {
+            rgba(0, 0, 0, 22)
+        } else {
+            rgba(255, 255, 255, 26)
+        };
+        let card_outline = if theme.light {
+            rgba(0, 0, 0, 28)
+        } else {
+            rgba(255, 255, 255, 34)
         };
         let track_bg = if theme.light {
-            Color {
-                A: 36,
-                R: 0,
-                G: 0,
-                B: 0,
-            }
+            rgba(0, 0, 0, 28)
         } else {
-            Color {
-                A: 42,
-                R: 255,
-                G: 255,
-                B: 255,
-            }
+            rgba(255, 255, 255, 34)
         };
         let radius = px(self.cfg.corner_radius_px);
+        let mut live_volume = None;
 
-        // 1. Optional separated Media card floating directly above main card
+        // 1. Separated frosted Now Playing banner
         if let (Some(mc), Some(media)) = (self.layout.media_card, &self.media) {
-            let panel = theme.panel(
-                gfx,
-                Vector2 {
-                    X: (mc.right - mc.left) as f32,
-                    Y: (mc.bottom - mc.top) as f32,
-                },
-                radius,
-                self.scale,
-            )?;
-            panel.SetOffset(Vector3 {
-                X: mc.left as f32,
-                Y: mc.top as f32,
-                Z: 0.0,
-            })?;
+            let mw = (mc.right - mc.left) as f32;
+            let mh = (mc.bottom - mc.top) as f32;
+            let panel = theme.panel(gfx, Vector2::new(mw, mh), radius, self.scale)?;
+            panel.SetOffset(Vector3::new(mc.left as f32, mc.top as f32, 0.0))?;
             layers.InsertAtTop(&panel)?;
+            draw_rounded_shape(c, &layers, mc, radius, rgba(0, 0, 0, 0), Some(card_outline))?;
 
-            let pad = px(14.0);
-            let sb = gfx.text_brush_fitted(
-                &media.source_name,
-                self.scale,
-                11.0,
-                true,
-                ink,
-                (mc.right - mc.left) as f32 - px(80.0),
-            )?;
-            add_sprite(
-                c,
-                &layers,
-                &sb.brush,
-                (mc.left as f32 + pad, mc.top as f32 + px(11.0)),
-                (sb.width, sb.height),
-                0.76,
-            )?;
-
-            let art_s = px(44.0);
-            let art_x = mc.right as f32 - pad - art_s;
-            let art_y = mc.top as f32 + px(12.0);
+            let pad = px(12.0);
+            let art_rect = self.layout.media_art.unwrap_or_else(|| {
+                rect_f(
+                    mc.left as f32 + pad,
+                    mc.top as f32 + pad,
+                    px(56.0),
+                    px(56.0),
+                )
+            });
+            let art_x = art_rect.left as f32;
+            let art_y = art_rect.top as f32;
+            let art_s = (art_rect.right - art_rect.left) as f32;
             if let Some(art) = &media.art {
+                let art_holder = c.CreateContainerVisual()?;
+                art_holder.SetSize(Vector2::new(art_s, art_s))?;
+                art_holder.SetOffset(Vector3::new(art_x, art_y, 0.0))?;
+                let clip_geom = c.CreateRoundedRectangleGeometry()?;
+                clip_geom.SetSize(Vector2::new(art_s, art_s))?;
+                clip_geom.SetCornerRadius(Vector2::new(px(12.0), px(12.0)))?;
+                art_holder.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geom)?)?;
                 let brush = gfx.icon_brush(art, art_s as u32)?;
-                add_sprite(c, &layers, &brush, (art_x, art_y), (art_s, art_s), 0.96)?;
-            } else {
-                add_rounded_box(
+                add_sprite(
+                    c,
+                    &art_holder.Children()?,
+                    &brush,
+                    (0.0, 0.0),
+                    (art_s, art_s),
+                    0.98,
+                )?;
+                layers.InsertAtTop(&art_holder)?;
+                draw_rounded_shape(
                     c,
                     &layers,
-                    rect_f(art_x, art_y, art_s, art_s),
-                    px(10.0),
-                    tile_fill,
+                    art_rect,
+                    px(12.0),
+                    rgba(0, 0, 0, 0),
+                    Some(border_subtle),
                 )?;
-                let note = gfx.glyph_brush(&[('\u{E8D6}', 0.8)], self.scale, ink)?;
+            } else {
+                draw_rounded_shape(
+                    c,
+                    &layers,
+                    art_rect,
+                    px(12.0),
+                    accent_soft,
+                    Some(accent_border),
+                )?;
+                let note = gfx.glyph_brush(&[('\u{E8D6}', 0.85)], self.scale, ink)?;
                 add_sprite(
                     c,
                     &layers,
@@ -848,32 +1041,57 @@ impl ControlCenter {
                         art_y + (art_s - note.height) * 0.5,
                     ),
                     (note.width, note.height),
-                    0.8,
+                    0.9,
                 )?;
             }
 
-            let text_w = (art_x - (mc.left as f32 + pad) - px(10.0)).max(80.0);
-            let tb = gfx.text_brush_fitted(&media.title, self.scale, 13.0, true, ink, text_w)?;
+            let text_left = art_x + art_s + px(11.0);
+            let full_text_w = (mc.right as f32 - pad - text_left).max(72.0);
+            let tb =
+                gfx.text_brush_fitted(&media.title, self.scale, 12.6, true, ink, full_text_w)?;
             add_sprite(
                 c,
                 &layers,
                 &tb.brush,
-                (mc.left as f32 + pad, mc.top as f32 + px(28.0)),
+                (text_left, mc.top as f32 + px(12.0)),
                 (tb.width, tb.height),
-                0.96,
+                0.98,
             )?;
-            let ab = gfx.text_brush_fitted(&media.artist, self.scale, 11.5, false, ink, text_w)?;
+            let ab =
+                gfx.text_brush_fitted(&media.artist, self.scale, 11.0, false, ink, full_text_w)?;
             add_sprite(
                 c,
                 &layers,
                 &ab.brush,
-                (mc.left as f32 + pad, mc.top as f32 + px(46.0)),
+                (text_left, mc.top as f32 + px(29.0)),
                 (ab.width, ab.height),
                 0.70,
             )?;
 
+            let source_right = self
+                .layout
+                .media_prev
+                .map_or(mc.right as f32 - pad, |r| r.left as f32 - px(8.0));
+            let source_w = (source_right - text_left).max(40.0);
+            let sb =
+                gfx.text_brush_fitted(&media.source_name, self.scale, 10.2, true, ink, source_w)?;
+            let src_y = self
+                .layout
+                .media_play
+                .map_or(mc.bottom as f32 - px(24.0), |r| {
+                    r.top as f32 + ((r.bottom - r.top) as f32 - sb.height) * 0.5
+                });
+            add_sprite(
+                c,
+                &layers,
+                &sb.brush,
+                (text_left, src_y),
+                (sb.width, sb.height),
+                0.56,
+            )?;
+
             let controls = [
-                (self.layout.media_prev, '\u{E892}'),
+                (self.layout.media_prev, '\u{E892}', false),
                 (
                     self.layout.media_play,
                     if media.playing {
@@ -881,14 +1099,31 @@ impl ControlCenter {
                     } else {
                         '\u{E768}'
                     },
+                    true,
                 ),
-                (self.layout.media_next, '\u{E893}'),
+                (self.layout.media_next, '\u{E893}', false),
             ];
-            for (rect_opt, glyph) in controls {
+            for (rect_opt, glyph, primary) in controls {
                 if let Some(r) = rect_opt {
-                    let gb = gfx.glyph_brush(&[(glyph, 0.92)], self.scale, ink)?;
                     let rw = (r.right - r.left) as f32;
                     let rh = (r.bottom - r.top) as f32;
+                    draw_rounded_shape(
+                        c,
+                        &layers,
+                        r,
+                        rw * 0.5,
+                        if primary { accent_solid } else { bento_pill },
+                        Some(if primary {
+                            accent_border
+                        } else {
+                            border_subtle
+                        }),
+                    )?;
+                    let gb = gfx.glyph_brush(
+                        &[(glyph, if primary { 0.85 } else { 0.78 })],
+                        self.scale,
+                        if primary { accent_ink } else { ink },
+                    )?;
                     add_sprite(
                         c,
                         &layers,
@@ -898,43 +1133,128 @@ impl ControlCenter {
                             r.top as f32 + (rh - gb.height) * 0.5,
                         ),
                         (gb.width, gb.height),
-                        0.92,
+                        0.96,
                     )?;
                 }
             }
         }
 
-        // 2. Main Control Center glass card
+        // 2. Main Control Center glass card + animated content layer
         let main = self.layout.main_card;
-        let main_glass = theme.panel(
-            gfx,
-            Vector2 {
-                X: (main.right - main.left) as f32,
-                Y: (main.bottom - main.top) as f32,
-            },
-            radius,
-            self.scale,
-        )?;
-        main_glass.SetOffset(Vector3 {
-            X: main.left as f32,
-            Y: main.top as f32,
-            Z: 0.0,
-        })?;
+        let mw = (main.right - main.left) as f32;
+        let mh = (main.bottom - main.top) as f32;
+        let main_glass = theme.panel(gfx, Vector2::new(mw, mh), radius, self.scale)?;
+        main_glass.SetOffset(Vector3::new(main.left as f32, main.top as f32, 0.0))?;
         layers.InsertAtTop(&main_glass)?;
+        draw_rounded_shape(
+            c,
+            &layers,
+            main,
+            radius,
+            rgba(0, 0, 0, 0),
+            Some(card_outline),
+        )?;
 
-        let pad = px(14.0);
+        let page_holder = c.CreateContainerVisual()?;
+        page_holder.SetSize(Vector2::new(mw, mh))?;
+        page_holder.SetOffset(Vector3::new(main.left as f32, main.top as f32, 0.0))?;
+        let clip_geom = c.CreateRoundedRectangleGeometry()?;
+        clip_geom.SetSize(Vector2::new(mw, mh))?;
+        clip_geom.SetCornerRadius(Vector2::new(radius, radius))?;
+        page_holder.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geom)?)?;
+        let page_layers = page_holder.Children()?;
+        layers.InsertAtTop(&page_holder)?;
+
+        let shift_x = -(main.left as f32);
+        let shift_y = -(main.top as f32);
+        let shift_rect = |r: RECT| RECT {
+            left: r.left + shift_x as i32,
+            top: r.top + shift_y as i32,
+            right: r.right + shift_x as i32,
+            bottom: r.bottom + shift_y as i32,
+        };
+
+        let pad = px(12.0);
         match self.page {
             ControlPage::Main => {
-                for (rect, kind) in &self.layout.tiles {
-                    let (icon, label, active, has_sub) = match kind {
-                        QuickTileKind::Wifi => ('\u{E701}', t.cc_wifi, self.wifi_on, false),
+                // Header status strip + sleek circular Settings pill
+                if let Some(hdr) = self.layout.header_rect {
+                    let h = shift_rect(hdr);
+                    let hh = (h.bottom - h.top) as f32;
+                    let mut label_x = h.left as f32 + px(2.0);
+                    if self.battery_text.is_some() {
+                        let bat_g = gfx.glyph_brush(&[('\u{E83F}', 0.80)], self.scale, ink)?;
+                        add_sprite(
+                            c,
+                            &page_layers,
+                            &bat_g.brush,
+                            (label_x, h.top as f32 + (hh - bat_g.height) * 0.5),
+                            (bat_g.width, bat_g.height),
+                            0.74,
+                        )?;
+                        label_x += bat_g.width + px(6.0);
+                    }
+                    let info = self.battery_text.as_deref().unwrap_or(t.cc_title);
+                    let gear_left = self
+                        .layout
+                        .settings_btn
+                        .map_or(h.right as f32, |g| shift_rect(g).left as f32 - px(8.0));
+                    let ib = gfx.text_brush_fitted(
+                        info,
+                        self.scale,
+                        11.6,
+                        true,
+                        ink,
+                        (gear_left - label_x).max(48.0),
+                    )?;
+                    add_sprite(
+                        c,
+                        &page_layers,
+                        &ib.brush,
+                        (label_x, h.top as f32 + (hh - ib.height) * 0.5),
+                        (ib.width, ib.height),
+                        0.84,
+                    )?;
+                }
+                if let Some(gear) = self.layout.settings_btn {
+                    let g = shift_rect(gear);
+                    let gw = (g.right - g.left) as f32;
+                    let gh = (g.bottom - g.top) as f32;
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        g,
+                        gw * 0.5,
+                        bento_fill,
+                        Some(border_subtle),
+                    )?;
+                    let gg = gfx.glyph_brush(&[('\u{E713}', 0.80)], self.scale, ink)?;
+                    add_sprite(
+                        c,
+                        &page_layers,
+                        &gg.brush,
+                        (
+                            g.left as f32 + (gw - gg.width) * 0.5,
+                            g.top as f32 + (gh - gg.height) * 0.5,
+                        ),
+                        (gg.width, gg.height),
+                        0.88,
+                    )?;
+                }
+
+                // Bento tiles
+                for (raw_rect, kind) in &self.layout.tiles {
+                    let rect = shift_rect(*raw_rect);
+                    let (icon, label, active, has_sub, is_hero) = match kind {
+                        QuickTileKind::Wifi => ('\u{E701}', t.cc_wifi, self.wifi_on, false, true),
                         QuickTileKind::Bluetooth => {
-                            ('\u{E702}', t.cc_bluetooth, self.bluetooth_on, false)
+                            ('\u{E702}', t.cc_bluetooth, self.bluetooth_on, false, true)
                         }
                         QuickTileKind::NightLight => (
                             '\u{E708}',
                             t.cc_night_light,
                             self.snapshot.night_light_on,
+                            false,
                             false,
                         ),
                         QuickTileKind::EnergySaver => (
@@ -942,11 +1262,13 @@ impl ControlCenter {
                             t.cc_energy_saver,
                             self.snapshot.energy_saver_on,
                             false,
+                            false,
                         ),
                         QuickTileKind::LiveCaptions => (
                             '\u{E7F1}',
                             t.cc_live_captions,
                             self.snapshot.live_captions_on,
+                            false,
                             false,
                         ),
                         QuickTileKind::NearbySharing => (
@@ -954,10 +1276,15 @@ impl ControlCenter {
                             t.cc_nearby_sharing,
                             self.snapshot.nearby_sharing_on,
                             false,
+                            false,
                         ),
-                        QuickTileKind::Project => {
-                            ('\u{EC15}', t.cc_project, self.project_mode.is_some(), true)
-                        }
+                        QuickTileKind::Project => (
+                            '\u{EC15}',
+                            t.cc_project,
+                            self.project_mode.is_some(),
+                            true,
+                            false,
+                        ),
                         QuickTileKind::Accessibility => (
                             '\u{E776}',
                             t.cc_accessibility,
@@ -966,188 +1293,289 @@ impl ControlCenter {
                                 || self.snapshot.color_filters_on
                                 || self.snapshot.high_contrast_on,
                             true,
+                            false,
                         ),
                     };
-                    let fill = if active { accent_rgba } else { tile_fill };
-                    let t_ink = if active { accent_ink } else { ink };
-                    add_rounded_box(c, &layers, *rect, px(12.0), fill)?;
+                    let tile_r = px(if is_hero { 13.0 } else { 11.5 });
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        rect,
+                        tile_r,
+                        if active { accent_soft } else { bento_fill },
+                        Some(if active { accent_border } else { border_subtle }),
+                    )?;
                     let rw = (rect.right - rect.left) as f32;
                     let rh = (rect.bottom - rect.top) as f32;
-                    let ib = gfx.glyph_brush(&[(icon, 1.0)], self.scale, t_ink)?;
+                    let badge_s = px(if is_hero { 30.0 } else { 26.0 });
+                    let badge_x = rect.left as f32 + px(8.0);
+                    let badge_y = rect.top as f32 + (rh - badge_s) * 0.5;
+                    let badge_rect = rect_f(badge_x, badge_y, badge_s, badge_s);
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        badge_rect,
+                        badge_s * 0.5,
+                        if active { accent_solid } else { bento_pill },
+                        None,
+                    )?;
+                    let icon_ink = if active { accent_ink } else { ink };
+                    let ib = gfx.glyph_brush(
+                        &[(icon, if is_hero { 0.88 } else { 0.78 })],
+                        self.scale,
+                        icon_ink,
+                    )?;
                     add_sprite(
                         c,
-                        &layers,
+                        &page_layers,
                         &ib.brush,
                         (
-                            rect.left as f32 + (rw - ib.width) * 0.5,
-                            rect.top as f32 + px(11.0),
+                            badge_x + (badge_s - ib.width) * 0.5,
+                            badge_y + (badge_s - ib.height) * 0.5,
                         ),
                         (ib.width, ib.height),
                         0.96,
                     )?;
+
+                    let mut text_right = rect.right as f32 - px(8.0);
                     if has_sub {
-                        let chev = gfx.text_brush_sized("›", self.scale, 13.0, true, t_ink)?;
+                        let chev = gfx.glyph_brush(&[('\u{E76C}', 0.62)], self.scale, ink)?;
+                        let cx = rect.right as f32 - chev.width - px(9.0);
                         add_sprite(
                             c,
-                            &layers,
+                            &page_layers,
                             &chev.brush,
-                            (
-                                rect.right as f32 - chev.width - px(9.0),
-                                rect.top as f32 + px(8.0),
-                            ),
+                            (cx, rect.top as f32 + (rh - chev.height) * 0.5),
                             (chev.width, chev.height),
-                            0.72,
+                            0.64,
                         )?;
+                        text_right = cx - px(4.0);
+                    } else if is_hero {
+                        let dot_s = px(6.0);
+                        let dx = rect.right as f32 - px(10.0) - dot_s;
+                        let dy = rect.top as f32 + (rh - dot_s) * 0.5;
+                        draw_rounded_shape(
+                            c,
+                            &page_layers,
+                            rect_f(dx, dy, dot_s, dot_s),
+                            dot_s * 0.5,
+                            if active { accent_solid } else { border_subtle },
+                            None,
+                        )?;
+                        text_right = dx - px(6.0);
                     }
+
+                    let text_left = badge_x + badge_s + px(8.0);
+                    let max_tw = (text_right - text_left).max(20.0);
                     let lb = gfx.text_brush_fitted(
                         label,
                         self.scale,
-                        10.8,
-                        false,
-                        t_ink,
-                        (rw - px(10.0)).max(24.0),
+                        if is_hero { 11.8 } else { 11.2 },
+                        active || is_hero,
+                        ink,
+                        max_tw,
                     )?;
                     add_sprite(
                         c,
-                        &layers,
+                        &page_layers,
                         &lb.brush,
-                        (
-                            rect.left as f32 + (rw - lb.width) * 0.5,
-                            rect.top as f32 + rh - lb.height - px(8.0),
-                        ),
+                        (text_left, rect.top as f32 + (rh - lb.height) * 0.5),
                         (lb.width, lb.height),
-                        0.92,
+                        if active { 0.98 } else { 0.88 },
                     )?;
+                    let _ = rw;
                 }
 
-                if let Some(vr) = self.layout.volume_row {
-                    let mute_glyph = if self.volume_muted || self.volume_percent == 0 {
-                        '\u{E74F}'
-                    } else {
-                        '\u{E995}'
-                    };
-                    let mg = gfx.glyph_brush(&[(mute_glyph, 0.9)], self.scale, ink)?;
-                    let mw = (vr.mute_btn.right - vr.mute_btn.left) as f32;
-                    let mh = (vr.mute_btn.bottom - vr.mute_btn.top) as f32;
-                    add_sprite(
+                // Integrated Bento sound capsule
+                if let (Some(vc_raw), Some(vr_raw)) =
+                    (self.layout.volume_card, self.layout.volume_row)
+                {
+                    let vc = shift_rect(vc_raw);
+                    draw_rounded_shape(
                         c,
-                        &layers,
-                        &mg.brush,
-                        (
-                            vr.mute_btn.left as f32 + (mw - mg.width) * 0.5,
-                            vr.mute_btn.top as f32 + (mh - mg.height) * 0.5,
-                        ),
-                        (mg.width, mg.height),
-                        0.90,
+                        &page_layers,
+                        vc,
+                        px(13.0),
+                        bento_fill,
+                        Some(border_subtle),
                     )?;
 
-                    let tr = vr.track_rect;
-                    let tw = (tr.right - tr.left) as f32;
-                    let th = px(5.0);
-                    let ty = tr.top as f32 + ((tr.bottom - tr.top) as f32 - th) * 0.5;
-                    add_rounded_box(
+                    let title_b = gfx.text_brush_fitted(
+                        t.cc_sound_output,
+                        self.scale,
+                        10.8,
+                        true,
+                        ink,
+                        (vc.right - vc.left) as f32 - px(58.0),
+                    )?;
+                    add_sprite(
                         c,
-                        &layers,
+                        &page_layers,
+                        &title_b.brush,
+                        (vc.left as f32 + px(11.0), vc.top as f32 + px(7.0)),
+                        (title_b.width, title_b.height),
+                        0.72,
+                    )?;
+
+                    let pct_anchor = self
+                        .layout
+                        .volume_pct_anchor
+                        .map(|p| POINT {
+                            x: p.x + shift_x as i32,
+                            y: p.y + shift_y as i32,
+                        })
+                        .unwrap_or(POINT {
+                            x: vc.right - px(12.0) as i32,
+                            y: vc.top + px(7.0) as i32,
+                        });
+                    let pct_holder = c.CreateContainerVisual()?;
+                    let pct_children = pct_holder.Children()?;
+                    page_layers.InsertAtTop(&pct_holder)?;
+                    let pct_text = if self.volume_muted {
+                        "0%".to_string()
+                    } else {
+                        format!("{}%", self.volume_percent.min(100))
+                    };
+                    let pb = gfx.text_brush_sized(&pct_text, self.scale, 11.0, true, ink)?;
+                    add_sprite(
+                        c,
+                        &pct_children,
+                        &pb.brush,
+                        (pct_anchor.x as f32 - pb.width, pct_anchor.y as f32),
+                        (pb.width, pb.height),
+                        0.84,
+                    )?;
+
+                    let mute_rect = shift_rect(vr_raw.mute_btn);
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        mute_rect,
+                        (mute_rect.right - mute_rect.left) as f32 * 0.5,
+                        bento_pill,
+                        None,
+                    )?;
+                    let mute_holder = c.CreateContainerVisual()?;
+                    page_layers.InsertAtTop(&mute_holder)?;
+                    let is_muted = self.volume_muted || self.volume_percent == 0;
+                    let mute_glyph = if is_muted { '\u{E74F}' } else { '\u{E995}' };
+                    let mg = gfx.glyph_brush(&[(mute_glyph, 0.88)], self.scale, ink)?;
+                    let mw_btn = (mute_rect.right - mute_rect.left) as f32;
+                    let mh_btn = (mute_rect.bottom - mute_rect.top) as f32;
+                    add_sprite(
+                        c,
+                        &mute_holder.Children()?,
+                        &mg.brush,
+                        (
+                            mute_rect.left as f32 + (mw_btn - mg.width) * 0.5,
+                            mute_rect.top as f32 + (mh_btn - mg.height) * 0.5,
+                        ),
+                        (mg.width, mg.height),
+                        0.92,
+                    )?;
+
+                    let tr = shift_rect(vr_raw.track_rect);
+                    let tw = (tr.right - tr.left) as f32;
+                    let th = px(10.0);
+                    let ty = tr.top as f32 + ((tr.bottom - tr.top) as f32 - th) * 0.5;
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
                         rect_f(tr.left as f32, ty, tw, th),
                         th * 0.5,
                         track_bg,
+                        Some(border_subtle),
                     )?;
+
                     let frac = if self.volume_muted {
                         0.0
                     } else {
                         f32::from(self.volume_percent.min(100)) / 100.0
                     };
-                    let fill_w = (tw * frac).max(px(10.0)).min(tw);
-                    add_rounded_box(
+                    let fill_w = (tw * frac).max(th.min(tw)).min(tw);
+                    let fill_geom = draw_rounded_shape(
                         c,
-                        &layers,
+                        &page_layers,
                         rect_f(tr.left as f32, ty, fill_w, th),
                         th * 0.5,
-                        accent_rgba,
+                        accent_solid,
+                        None,
                     )?;
-                    let knob_s = px(14.0);
+
+                    let knob_s = px(15.0);
                     let kx = (tr.left as f32 + tw * frac - knob_s * 0.5)
                         .clamp(tr.left as f32, tr.right as f32 - knob_s);
                     let ky = tr.top as f32 + ((tr.bottom - tr.top) as f32 - knob_s) * 0.5;
-                    add_rounded_box(
+                    let knob = add_knob_visual(
                         c,
-                        &layers,
-                        rect_f(kx, ky, knob_s, knob_s),
-                        knob_s * 0.5,
-                        Color {
-                            A: 255,
-                            R: 255,
-                            G: 255,
-                            B: 255,
-                        },
+                        &page_layers,
+                        kx,
+                        ky,
+                        knob_s,
+                        rgba(255, 255, 255, 250),
+                        rgba(0, 0, 0, 36),
                     )?;
 
-                    if let Some(out) = vr.output_btn {
-                        add_rounded_box(c, &layers, out, px(8.0), tile_fill)?;
-                        let og = gfx.glyph_brush(&[('\u{E7F5}', 0.85)], self.scale, ink)?;
+                    if let Some(out_raw) = vr_raw.output_btn {
+                        let out = shift_rect(out_raw);
+                        draw_rounded_shape(
+                            c,
+                            &page_layers,
+                            out,
+                            (out.right - out.left) as f32 * 0.5,
+                            bento_pill,
+                            Some(border_subtle),
+                        )?;
+                        let og = gfx.glyph_brush(&[('\u{E7F5}', 0.80)], self.scale, ink)?;
                         let ow = (out.right - out.left) as f32;
                         let oh = (out.bottom - out.top) as f32;
                         add_sprite(
                             c,
-                            &layers,
+                            &page_layers,
                             &og.brush,
                             (
                                 out.left as f32 + (ow - og.width) * 0.5,
                                 out.top as f32 + (oh - og.height) * 0.5,
                             ),
                             (og.width, og.height),
-                            0.88,
+                            0.90,
                         )?;
                     }
-                }
 
-                if let Some(gear) = self.layout.settings_btn {
-                    let info = self.battery_text.as_deref().unwrap_or(t.cc_title);
-                    let ib = gfx.text_brush_fitted(
-                        info,
-                        self.scale,
-                        11.5,
-                        false,
+                    live_volume = Some(LiveVolumeVisuals {
+                        fill_geom,
+                        knob,
+                        pct_holder,
+                        mute_holder,
+                        track_left: tr.left as f32,
+                        track_w: tw,
+                        track_h: th,
+                        knob_y: ky,
+                        knob_s,
+                        pct_anchor,
+                        mute_rect,
                         ink,
-                        (gear.left as f32 - (main.left as f32 + pad) - px(8.0)).max(60.0),
-                    )?;
-                    let gh = (gear.bottom - gear.top) as f32;
-                    add_sprite(
-                        c,
-                        &layers,
-                        &ib.brush,
-                        (
-                            main.left as f32 + pad,
-                            gear.top as f32 + (gh - ib.height) * 0.5,
-                        ),
-                        (ib.width, ib.height),
-                        0.72,
-                    )?;
-                    add_rounded_box(c, &layers, gear, px(8.0), tile_fill)?;
-                    let gg = gfx.glyph_brush(&[('\u{E713}', 0.85)], self.scale, ink)?;
-                    let gw = (gear.right - gear.left) as f32;
-                    add_sprite(
-                        c,
-                        &layers,
-                        &gg.brush,
-                        (
-                            gear.left as f32 + (gw - gg.width) * 0.5,
-                            gear.top as f32 + (gh - gg.height) * 0.5,
-                        ),
-                        (gg.width, gg.height),
-                        0.90,
-                    )?;
+                        last_muted: is_muted,
+                    });
                 }
             }
             ControlPage::SoundOutput | ControlPage::Project | ControlPage::Accessibility => {
-                if let Some(back) = self.layout.back_btn {
-                    add_rounded_box(c, &layers, back, px(8.0), tile_fill)?;
-                    let bg = gfx.glyph_brush(&[('\u{E72B}', 0.85)], self.scale, ink)?;
+                if let Some(back_raw) = self.layout.back_btn {
+                    let back = shift_rect(back_raw);
                     let bw = (back.right - back.left) as f32;
                     let bh = (back.bottom - back.top) as f32;
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        back,
+                        bw * 0.5,
+                        bento_pill,
+                        Some(border_subtle),
+                    )?;
+                    let bg = gfx.glyph_brush(&[('\u{E72B}', 0.82)], self.scale, ink)?;
                     add_sprite(
                         c,
-                        &layers,
+                        &page_layers,
                         &bg.brush,
                         (
                             back.left as f32 + (bw - bg.width) * 0.5,
@@ -1165,14 +1593,14 @@ impl ControlCenter {
                     let tb = gfx.text_brush_fitted(
                         title,
                         self.scale,
-                        13.5,
+                        13.0,
                         true,
                         ink,
                         (self.layout.width - (back.right as f32 + px(24.0))).max(80.0),
                     )?;
                     add_sprite(
                         c,
-                        &layers,
+                        &page_layers,
                         &tb.brush,
                         (
                             back.right as f32 + px(10.0),
@@ -1181,20 +1609,29 @@ impl ControlCenter {
                         (tb.width, tb.height),
                         0.96,
                     )?;
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        rect_f(pad, back.bottom as f32 + px(5.0), mw - 2.0 * pad, 1.0),
+                        0.5,
+                        border_subtle,
+                        None,
+                    )?;
                 }
 
-                for (idx, (rect, action)) in self.layout.sub_rows.iter().enumerate() {
+                for (idx, (raw_rect, action)) in self.layout.sub_rows.iter().enumerate() {
+                    let rect = shift_rect(*raw_rect);
                     let (label, active, glyph) = match action {
                         ControlAction::SelectAudioOutput(_) => {
                             if let Some(dev) = self.snapshot.audio_outputs.get(idx) {
                                 (
                                     dev.name.as_str(),
                                     dev.is_default,
-                                    if dev.is_default {
-                                        Some('\u{E73E}')
+                                    Some(if dev.is_default {
+                                        '\u{E73E}'
                                     } else {
-                                        Some('\u{E7F5}')
-                                    },
+                                        '\u{E7F5}'
+                                    }),
                                 )
                             } else {
                                 (t.cc_sound_output, false, None)
@@ -1242,44 +1679,77 @@ impl ControlCenter {
                         }
                         _ => ("", false, None),
                     };
-                    let fill = if active { accent_rgba } else { tile_fill };
-                    let row_ink = if active { accent_ink } else { ink };
-                    add_rounded_box(c, &layers, *rect, px(10.0), fill)?;
+                    draw_rounded_shape(
+                        c,
+                        &page_layers,
+                        rect,
+                        px(11.0),
+                        if active { accent_soft } else { bento_fill },
+                        Some(if active { accent_border } else { border_subtle }),
+                    )?;
                     let rh = (rect.bottom - rect.top) as f32;
-                    let mut tx = rect.left as f32 + px(12.0);
+                    let mut tx = rect.left as f32 + px(9.0);
                     if let Some(glyph) = glyph {
-                        let gb = gfx.glyph_brush(&[(glyph, 0.85)], self.scale, row_ink)?;
+                        let badge_s = px(24.0);
+                        let by = rect.top as f32 + (rh - badge_s) * 0.5;
+                        draw_rounded_shape(
+                            c,
+                            &page_layers,
+                            rect_f(tx, by, badge_s, badge_s),
+                            badge_s * 0.5,
+                            if active { accent_solid } else { bento_pill },
+                            None,
+                        )?;
+                        let g_ink = if active { accent_ink } else { ink };
+                        let gb = gfx.glyph_brush(&[(glyph, 0.78)], self.scale, g_ink)?;
                         add_sprite(
                             c,
-                            &layers,
+                            &page_layers,
                             &gb.brush,
-                            (tx, rect.top as f32 + (rh - gb.height) * 0.5),
+                            (
+                                tx + (badge_s - gb.width) * 0.5,
+                                by + (badge_s - gb.height) * 0.5,
+                            ),
                             (gb.width, gb.height),
-                            0.92,
+                            0.96,
                         )?;
-                        tx += gb.width + px(10.0);
+                        tx += badge_s + px(9.0);
+                    }
+                    let mut right_edge = rect.right as f32 - px(10.0);
+                    if active {
+                        let chk = gfx.glyph_brush(&[('\u{E73E}', 0.72)], self.scale, ink)?;
+                        let cx = rect.right as f32 - chk.width - px(10.0);
+                        add_sprite(
+                            c,
+                            &page_layers,
+                            &chk.brush,
+                            (cx, rect.top as f32 + (rh - chk.height) * 0.5),
+                            (chk.width, chk.height),
+                            0.9,
+                        )?;
+                        right_edge = cx - px(6.0);
                     }
                     let lb = gfx.text_brush_fitted(
                         label,
                         self.scale,
-                        12.2,
+                        11.8,
                         active,
-                        row_ink,
-                        (rect.right as f32 - tx - px(10.0)).max(60.0),
+                        ink,
+                        (right_edge - tx).max(48.0),
                     )?;
                     add_sprite(
                         c,
-                        &layers,
+                        &page_layers,
                         &lb.brush,
                         (tx, rect.top as f32 + (rh - lb.height) * 0.5),
                         (lb.width, lb.height),
-                        0.95,
+                        0.96,
                     )?;
                 }
             }
         }
 
-        Ok(root)
+        Ok((root, page_holder, live_volume))
     }
 }
 
@@ -1295,6 +1765,117 @@ impl Drop for ControlCenter {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color {
+        A: a,
+        R: r,
+        G: g,
+        B: b,
+    }
+}
+
+fn draw_rounded_shape(
+    c: &windows::UI::Composition::Compositor,
+    layers: &VisualCollection,
+    rect: RECT,
+    radius: f32,
+    fill: Color,
+    border: Option<Color>,
+) -> Result<CompositionRoundedRectangleGeometry> {
+    let w = (rect.right - rect.left).max(1) as f32;
+    let h = (rect.bottom - rect.top).max(1) as f32;
+    let inset = if border.is_some() { 0.5 } else { 0.0 };
+    let geom = c.CreateRoundedRectangleGeometry()?;
+    geom.SetOffset(Vector2::new(inset, inset))?;
+    geom.SetSize(Vector2::new(
+        (w - inset * 2.0).max(1.0),
+        (h - inset * 2.0).max(1.0),
+    ))?;
+    let r = radius.min(w * 0.5).min(h * 0.5);
+    geom.SetCornerRadius(Vector2::new(r, r))?;
+    let shape = c.CreateSpriteShapeWithGeometry(&geom)?;
+    shape.SetFillBrush(&c.CreateColorBrushWithColor(fill)?)?;
+    if let Some(stroke) = border {
+        shape.SetStrokeBrush(&c.CreateColorBrushWithColor(stroke)?)?;
+        shape.SetStrokeThickness(1.0)?;
+    }
+    let visual = c.CreateShapeVisual()?;
+    visual.SetSize(Vector2::new(w, h))?;
+    visual.SetOffset(Vector3::new(rect.left as f32, rect.top as f32, 0.0))?;
+    visual.Shapes()?.Append(&shape)?;
+    layers.InsertAtTop(&visual)?;
+    Ok(geom)
+}
+
+fn add_knob_visual(
+    c: &windows::UI::Composition::Compositor,
+    layers: &VisualCollection,
+    x: f32,
+    y: f32,
+    size: f32,
+    fill: Color,
+    shadow: Color,
+) -> Result<SpriteVisual> {
+    let sprite = c.CreateSpriteVisual()?;
+    sprite.SetSize(Vector2::new(size, size))?;
+    sprite.SetOffset(Vector3::new(x, y, 0.0))?;
+    let geom = c.CreateRoundedRectangleGeometry()?;
+    geom.SetSize(Vector2::new(size, size))?;
+    geom.SetCornerRadius(Vector2::new(size * 0.5, size * 0.5))?;
+    sprite.SetClip(&c.CreateGeometricClipWithGeometry(&geom)?)?;
+    sprite.SetBrush(&c.CreateColorBrushWithColor(fill)?)?;
+    let drop = c.CreateDropShadow()?;
+    drop.SetColor(shadow)?;
+    drop.SetBlurRadius(6.0)?;
+    drop.SetOffset(Vector3::new(0.0, 1.5, 0.0))?;
+    sprite.SetShadow(&drop)?;
+    layers.InsertAtTop(&sprite)?;
+    Ok(sprite)
+}
+
+fn animate_surface(
+    gfx: &Gfx,
+    visual: &ContainerVisual,
+    scale: f32,
+    anim: PendingAnimation,
+) -> Result<()> {
+    let c = &gfx.compositor;
+    let ease =
+        c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
+    let (ms, start_x, start_y, start_opacity) = match anim {
+        PendingAnimation::Open => (OPEN_ANIM_MS, 0.0, -10.0 * scale, 0.0f32),
+        PendingAnimation::SlideForward => (PAGE_ANIM_MS, 18.0 * scale, 0.0, 0.25f32),
+        PendingAnimation::SlideBack => (PAGE_ANIM_MS, -18.0 * scale, 0.0, 0.25f32),
+    };
+    let dur = TimeSpan {
+        Duration: ms * 10_000,
+    };
+
+    let fade = c.CreateScalarKeyFrameAnimation()?;
+    fade.SetDuration(dur)?;
+    fade.InsertKeyFrame(0.0, start_opacity)?;
+    fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+    visual.StartAnimation(h!("Opacity"), &fade)?;
+
+    if start_y.abs() > 0.1 {
+        let slide_y = c.CreateScalarKeyFrameAnimation()?;
+        slide_y.SetDuration(dur)?;
+        slide_y.InsertKeyFrame(0.0, start_y)?;
+        slide_y.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+        visual.StartAnimation(h!("Offset.Y"), &slide_y)?;
+    }
+
+    if start_x.abs() > 0.1 {
+        let base_x = visual.Offset()?.X;
+        let slide_x = c.CreateScalarKeyFrameAnimation()?;
+        slide_x.SetDuration(dur)?;
+        slide_x.InsertKeyFrame(0.0, base_x + start_x)?;
+        slide_x.InsertKeyFrameWithEasingFunction(1.0, base_x, &ease)?;
+        visual.StartAnimation(h!("Offset.X"), &slide_x)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn spawn_snapshot_read(popup_hwnd: HWND) {

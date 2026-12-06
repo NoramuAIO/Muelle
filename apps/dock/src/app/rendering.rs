@@ -13,6 +13,7 @@ use muelle_shell::{
     appbar::Edge,
     power, recycle_bin,
     system::{animations_enabled, primary_monitor},
+    tracker,
 };
 use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::SetTimer};
 
@@ -554,6 +555,11 @@ impl App {
         // Last: reserving space is a synchronous call to Explorer (40-60 ms
         // measured), and the dock is already on screen meanwhile.
         let automatic = self.config.hides_automatically();
+        let side = match edge {
+            DockEdge::Bottom => Edge::Bottom,
+            DockEdge::Left => Edge::Left,
+            DockEdge::Right => Edge::Right,
+        };
         if let Some(appbar) = &mut self.appbar {
             // Auto-hide reserves zero height. Moving the dock must never
             // change the destination monitor's work area.
@@ -562,12 +568,19 @@ impl App {
             } else {
                 screen
             };
-            let side = match edge {
-                DockEdge::Bottom => Edge::Bottom,
-                DockEdge::Left => Edge::Left,
-                DockEdge::Right => Edge::Right,
-            };
             appbar.reserve(side, reservation, strip);
+        }
+        let next_clearance = (!automatic && !self.fullscreen)
+            .then(|| tracker::dock_strip_rect(side, screen, strip).map(|r| (side, r, screen)))
+            .flatten();
+        if self.dock_clearance != next_clearance {
+            if let Some((old_edge, old_strip, old_screen)) = self.dock_clearance {
+                tracker::restore_maximized_at_dock(old_edge, old_strip, old_screen);
+            }
+            if let Some((new_edge, new_strip, new_screen)) = next_clearance {
+                tracker::push_maximized_clear_of_dock(new_edge, new_strip, new_screen);
+            }
+            self.dock_clearance = next_clearance;
         }
         Ok(())
     }

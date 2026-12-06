@@ -32,7 +32,7 @@ use super::{
     ExitAnimation, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, HIDE_FALLBACK_MS, HIDE_MS,
     ISLAND_HOVER_DELAY_MS, ISLAND_HOVER_TIMER, Island, IslandAction, MenuBar, PANEL_CLOSE_DONE,
     PANEL_CLOSE_FALLBACK_MS, PANEL_CLOSE_MS, PANEL_CLOSE_TIMER, POINTER_CHECK_MS, POINTER_TIMER,
-    REVEAL_MS,
+    REVEAL_MS, VOLUME_HUD_TIMER,
     controls::primary_button_pressed,
     window::{ISLAND_HOOK_WINDOW, hit_zones, outside_click_proc},
 };
@@ -87,15 +87,15 @@ impl MenuBar {
     }
 
     pub(super) fn reveal_lift(&self) -> f32 {
-        (self.bounds.bottom - self.bounds.top) as f32 * 0.3
+        (self.bounds.bottom - self.bounds.top) as f32
     }
 
     pub(super) fn animate_visibility(&mut self, gfx: &Gfx, shown: bool) -> Result<()> {
         let c = &gfx.compositor;
         let ease = if shown {
-            c.CreateCubicBezierEasingFunction(Vector2::new(0.2, 0.8), Vector2::new(0.2, 1.0))?
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?
         } else {
-            c.CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(1.0, 1.0))?
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(0.85, 1.0))?
         };
         let duration = TimeSpan {
             Duration: i64::from(if shown { REVEAL_MS } else { HIDE_MS }) * 10_000,
@@ -437,6 +437,10 @@ impl MenuBar {
     }
 
     pub fn dismiss_island(&mut self, gfx: &Gfx) -> Result<()> {
+        self.volume_hud_open = false;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), VOLUME_HUD_TIMER);
+        }
         self.cancel_island_hover();
         self.cancel_progress();
         self.release_volume(None)?;

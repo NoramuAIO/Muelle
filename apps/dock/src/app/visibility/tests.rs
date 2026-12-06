@@ -68,6 +68,7 @@ impl Fixture {
             gfx,
             target,
             appbar: None,
+            dock_clearance: None,
             taskbar_worker: None,
             taskbar_retry: false,
             taskbar_attempts: 0,
@@ -570,6 +571,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
                 bottom: -31942,
             },
             compact: false,
+            edge: muelle_core::frame::DockEdge::Bottom,
         },
         screen: RECT {
             left: -33000,

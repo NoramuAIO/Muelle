@@ -191,6 +191,7 @@ impl MenuBar {
             pending_volume: None,
             volume_target: None,
             volume_wheel_accum: 0,
+            volume_hud_open: false,
             volume_controls: None,
             progress_controls: None,
             progress_timer: false,

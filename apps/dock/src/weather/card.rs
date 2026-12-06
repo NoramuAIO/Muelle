@@ -60,7 +60,31 @@ impl Key {
         Self::scaled_bounds_anchored(bounds, scale, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn scaled_bounds_anchored(bounds: RECT, scale: f32, anchor_left: bool) -> RECT {
+        Self::scaled_bounds_for_edge(
+            bounds,
+            scale,
+            muelle_core::frame::DockEdge::Bottom,
+            anchor_left,
+        )
+    }
+
+    pub(crate) const fn effective_scale(edge: muelle_core::frame::DockEdge, scale: f32) -> f32 {
+        let clamped = scale.clamp(1.0, 1.25);
+        if edge.is_vertical() && clamped > 1.10 {
+            1.10
+        } else {
+            clamped
+        }
+    }
+
+    pub(crate) fn scaled_bounds_for_edge(
+        bounds: RECT,
+        scale: f32,
+        edge: muelle_core::frame::DockEdge,
+        anchor_left: bool,
+    ) -> RECT {
         if (scale - 1.0).abs() <= 0.0005 {
             return bounds;
         }
@@ -68,12 +92,22 @@ impl Key {
         let h = (bounds.bottom - bounds.top) as f32;
         let nw = (w * scale).round() as i32;
         let nh = (h * scale).round() as i32;
-        let left = if anchor_left {
-            bounds.left
-        } else {
-            bounds.left - (nw - (bounds.right - bounds.left)) / 2
+        let left = match edge {
+            muelle_core::frame::DockEdge::Left => bounds.left,
+            muelle_core::frame::DockEdge::Right => bounds.right - nw,
+            muelle_core::frame::DockEdge::Bottom => {
+                if anchor_left {
+                    bounds.left
+                } else {
+                    bounds.left - (nw - (bounds.right - bounds.left)) / 2
+                }
+            }
         };
-        let top = bounds.top - (nh - (bounds.bottom - bounds.top)) / 2;
+        let top = if edge.is_vertical() {
+            bounds.top
+        } else {
+            bounds.top - (nh - (bounds.bottom - bounds.top)) / 2
+        };
         RECT {
             left,
             top,
@@ -83,8 +117,9 @@ impl Key {
     }
 
     fn hover_bounds(key: Key, scale: f32) -> RECT {
+        let eff = Self::effective_scale(key.placement.edge, scale);
         let mut r =
-            Self::scaled_bounds_anchored(key.placement.bounds, scale, !key.placement.compact);
+            Self::scaled_bounds_for_edge(key.placement.bounds, eff, key.placement.edge, false);
         let sw = r.right - r.left;
         let sh = r.bottom - r.top;
         if r.right > key.screen.right {
@@ -111,6 +146,7 @@ impl Key {
         a.right - a.left == b.right - b.left
             && a.bottom - a.top == b.bottom - b.top
             && self.placement.compact == other.placement.compact
+            && self.placement.edge == other.placement.edge
             && self.scale == other.scale
             && self.revision == other.revision
             && self.language == other.language
@@ -211,17 +247,18 @@ impl Card {
 
     fn apply_hover_transform(&mut self) -> Result<()> {
         let full = self.key.placement.bounds;
-        let scaled = Key::hover_bounds(self.key, self.hover_scale);
+        let eff = Key::effective_scale(self.key.placement.edge, self.hover_scale);
+        let scaled = Key::hover_bounds(self.key, eff);
         let r = Key::intersect(scaled, self.key.screen)
             .ok_or_else(|| anyhow::anyhow!("weather outside monitor"))?;
         let base_w = (full.right - full.left).max(1) as f32;
         let base_h = (full.bottom - full.top).max(1) as f32;
         let root = self.target.Root()?;
         root.SetCenterPoint(Vector3::new(base_w * 0.5, base_h * 0.5, 0.0))?;
-        root.SetScale(Vector3::new(self.hover_scale, self.hover_scale, 1.0))?;
+        root.SetScale(Vector3::new(eff, eff, 1.0))?;
         root.SetOffset(Vector3::new(
-            (scaled.left - r.left) as f32 + base_w * (self.hover_scale - 1.0) * 0.5,
-            (scaled.top - r.top) as f32 + base_h * (self.hover_scale - 1.0) * 0.5,
+            (scaled.left - r.left) as f32 + base_w * (eff - 1.0) * 0.5,
+            (scaled.top - r.top) as f32 + base_h * (eff - 1.0) * 0.5,
             0.0,
         ))?;
         if r != self.applied_rect {
@@ -242,14 +279,15 @@ impl Card {
     }
     fn crop(&self, key: Key) -> Result<()> {
         let full = key.placement.bounds;
-        let scaled = Key::hover_bounds(key, self.hover_scale);
+        let eff = Key::effective_scale(key.placement.edge, self.hover_scale);
+        let scaled = Key::hover_bounds(key, eff);
         let visible = Key::intersect(scaled, key.screen)
             .ok_or_else(|| anyhow::anyhow!("weather outside monitor"))?;
         let base_w = (full.right - full.left).max(1) as f32;
         let base_h = (full.bottom - full.top).max(1) as f32;
         self.target.Root()?.SetOffset(Vector3::new(
-            (scaled.left - visible.left) as f32 + base_w * (self.hover_scale - 1.0) * 0.5,
-            (scaled.top - visible.top) as f32 + base_h * (self.hover_scale - 1.0) * 0.5,
+            (scaled.left - visible.left) as f32 + base_w * (eff - 1.0) * 0.5,
+            (scaled.top - visible.top) as f32 + base_h * (eff - 1.0) * 0.5,
             0.0,
         ))?;
         Ok(())
@@ -342,6 +380,26 @@ mod hover_tests {
         let anchored = Key::scaled_bounds_anchored(base, 1.08, true);
         assert_eq!(anchored.left, base.left);
         assert!(anchored.right > base.right);
+
+        let vertical = RECT {
+            left: 1864,
+            top: 800,
+            right: 1912,
+            bottom: 906,
+        };
+        let left_hover =
+            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Left, false);
+        assert_eq!(left_hover.left, vertical.left);
+        assert_eq!(left_hover.top, vertical.top);
+        assert!(left_hover.right > vertical.right);
+        assert!(left_hover.bottom > vertical.bottom);
+
+        let right_hover =
+            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Right, false);
+        assert_eq!(right_hover.right, vertical.right);
+        assert_eq!(right_hover.top, vertical.top);
+        assert!(right_hover.left < vertical.left);
+        assert!(right_hover.bottom > vertical.bottom);
     }
 }
 
@@ -436,27 +494,40 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     sky.SetBrush(&tint)?;
     root.Children()?.InsertAtTop(&sky)?;
     if key.placement.compact {
-        // A side Dock remains narrow: upright degrees above an illustration,
-        // rather than rotated text or an external floating weather window.
+        // Side docks keep generous padding around upright degrees and art so
+        // sun rays and clouds stay cleanly framed inside the rounded blue pill.
         let u = width / 48.0;
         let degrees = gfx.text_brush_fitted(
             &model.degrees,
             u,
-            24.0,
+            19.0,
             false,
             Ink::Light,
-            (width - 8.0 * u).max(1.0),
+            (width - 10.0 * u).max(1.0),
         )?;
         let x = ((width - degrees.width) / 2.0).max(0.0);
-        label(gfx, &root, degrees, x, 6.0 * u, 1.0)?;
-        let side = width * 0.92;
+        label(gfx, &root, degrees, x, 10.0 * u, 1.0)?;
+        let div = gfx.compositor.CreateSpriteVisual()?;
+        div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
+            A: 42,
+            R: 255,
+            G: 255,
+            B: 255,
+        })?)?;
+        div.SetSize(Vector2::new(
+            (width - 18.0 * u).max(8.0),
+            (1.0 * u).max(1.0),
+        ))?;
+        div.SetOffset(Vector3::new(9.0 * u, (height * 0.45).round(), 0.0))?;
+        root.Children()?.InsertAtTop(&div)?;
+        let side = (width * 0.72).min(height * 0.42);
         let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
         add(
             gfx,
             &root,
             &icon,
             (width - side) / 2.0,
-            (height - side - 3.0 * u).max(0.0),
+            (height - side - 8.0 * u).max(height * 0.48),
             side,
             side,
         )?;
@@ -651,7 +722,15 @@ mod tests {
                                 bottom: -32000 + (height * scale) as i32,
                             };
                             let key = Key {
-                                placement: Placement { bounds, compact },
+                                placement: Placement {
+                                    bounds,
+                                    compact,
+                                    edge: if compact {
+                                        muelle_core::frame::DockEdge::Left
+                                    } else {
+                                        muelle_core::frame::DockEdge::Bottom
+                                    },
+                                },
                                 screen: RECT {
                                     left: -33000,
                                     top: -33000,
@@ -695,6 +774,7 @@ mod tests {
                                         ..bounds
                                     },
                                     compact,
+                                    edge: key.placement.edge,
                                 },
                                 ..key
                             };
@@ -774,5 +854,25 @@ mod tests {
         let anchored = Key::scaled_bounds_anchored(base, 1.08, true);
         assert_eq!(anchored.left, base.left);
         assert!(anchored.right > base.right);
+
+        let vertical = RECT {
+            left: 1864,
+            top: 800,
+            right: 1912,
+            bottom: 906,
+        };
+        let left_hover =
+            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Left, false);
+        assert_eq!(left_hover.left, vertical.left);
+        assert_eq!(left_hover.top, vertical.top);
+        assert!(left_hover.right > vertical.right);
+        assert!(left_hover.bottom > vertical.bottom);
+
+        let right_hover =
+            Key::scaled_bounds_for_edge(vertical, 1.10, muelle_core::frame::DockEdge::Right, false);
+        assert_eq!(right_hover.right, vertical.right);
+        assert_eq!(right_hover.top, vertical.top);
+        assert!(right_hover.left < vertical.left);
+        assert!(right_hover.bottom > vertical.bottom);
     }
 }

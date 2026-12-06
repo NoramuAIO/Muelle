@@ -585,6 +585,232 @@ pub fn restore_windows_above(strip: RECT, pushed: &mut Vec<PushedWindow>) {
     }
 }
 
+/// Screen strip reserved by an Always-Visible Dock along `edge` (`Bottom`,
+/// `Left`, or `Right`). Returns `None` for `Edge::Top` or zero thickness.
+#[must_use]
+pub fn dock_strip_rect(edge: crate::appbar::Edge, screen: RECT, thickness: i32) -> Option<RECT> {
+    if thickness <= 0 {
+        return None;
+    }
+    match edge {
+        crate::appbar::Edge::Bottom => Some(RECT {
+            top: (screen.bottom - thickness).max(screen.top),
+            ..screen
+        }),
+        crate::appbar::Edge::Left => Some(RECT {
+            right: (screen.left + thickness).min(screen.right),
+            ..screen
+        }),
+        crate::appbar::Edge::Right => Some(RECT {
+            left: (screen.right - thickness).max(screen.left),
+            ..screen
+        }),
+        crate::appbar::Edge::Top => None,
+    }
+}
+
+fn dock_clearance_adjustment(
+    edge: crate::appbar::Edge,
+    whole: RECT,
+    visible: RECT,
+    strip: RECT,
+) -> Option<(i32, i32, i32, i32)> {
+    let overlap_x = visible.left < strip.right && visible.right > strip.left;
+    let overlap_y = visible.top < strip.bottom && visible.bottom > strip.top;
+    if !overlap_x || !overlap_y {
+        return None;
+    }
+    let width = whole.right - whole.left;
+    let height = whole.bottom - whole.top;
+    match edge {
+        crate::appbar::Edge::Bottom => {
+            let cut = visible.bottom - strip.top;
+            (cut > 0).then_some((whole.left, whole.top, width, (height - cut).max(200)))
+        }
+        crate::appbar::Edge::Left => {
+            let shift = strip.right - visible.left;
+            (shift > 0).then_some((
+                whole.left + shift,
+                whole.top,
+                (width - shift).max(320),
+                height,
+            ))
+        }
+        crate::appbar::Edge::Right => {
+            let cut = visible.right - strip.left;
+            (cut > 0).then_some((whole.left, whole.top, (width - cut).max(320), height))
+        }
+        crate::appbar::Edge::Top => None,
+    }
+}
+
+/// Ensures a maximized (or full-work-area borderless) window does not remain
+/// extended behind an Always-Visible Dock strip along `edge` of `dock_screen`.
+pub fn keep_maximized_clear_of_dock(
+    hwnd: isize,
+    edge: crate::appbar::Edge,
+    strip: RECT,
+    dock_screen: RECT,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
+    let window = HWND(hwnd as *mut _);
+    // SAFETY: Read-only window state queries on a validated HWND.
+    let zoomed = unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || is_cloaked(window) {
+            return;
+        }
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        if style & WS_CHILD.0 != 0 {
+            return;
+        }
+        IsZoomed(window).as_bool()
+    };
+    let Some(visible) = visible_rect(hwnd) else {
+        return;
+    };
+    let Some((monitor, _work)) = monitor_rects_for(window) else {
+        return;
+    };
+    if monitor != dock_screen || fills_screen(window, monitor) {
+        return;
+    }
+    let fills_monitor_strip = !zoomed
+        && match edge {
+            crate::appbar::Edge::Bottom => {
+                visible.left <= monitor.left + 8
+                    && visible.right >= monitor.right - 8
+                    && visible.bottom >= monitor.bottom - 2
+            }
+            crate::appbar::Edge::Left => {
+                visible.top <= monitor.top + 48
+                    && visible.bottom >= monitor.bottom - 8
+                    && visible.left <= monitor.left + 2
+            }
+            crate::appbar::Edge::Right => {
+                visible.top <= monitor.top + 48
+                    && visible.bottom >= monitor.bottom - 8
+                    && visible.right >= monitor.right - 2
+            }
+            crate::appbar::Edge::Top => false,
+        };
+    if !zoomed && !fills_monitor_strip {
+        return;
+    }
+    let Some((whole, _)) = screen_rect(hwnd) else {
+        return;
+    };
+    let Some((x, y, w, h)) = dock_clearance_adjustment(edge, whole, visible, strip) else {
+        return;
+    };
+    // SAFETY: Clamps maximized window clear of Always-Visible Dock without activating or restacking.
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            None,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+    }
+}
+
+/// Scans all visible app windows once so already-maximized windows shrink out
+/// from behind an Always-Visible Dock immediately.
+pub fn push_maximized_clear_of_dock(edge: crate::appbar::Edge, strip: RECT, dock_screen: RECT) {
+    for hwnd in visible_app_hwnds() {
+        keep_maximized_clear_of_dock(hwnd.0 as isize, edge, strip, dock_screen);
+    }
+}
+
+/// Restores maximized windows clipped at `strip` back to `work` after the
+/// Always-Visible Dock releases its reservation (e.g. switching to Auto-hide).
+pub fn restore_maximized_at_dock(edge: crate::appbar::Edge, strip: RECT, dock_screen: RECT) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, WS_CHILD};
+    for window in visible_app_hwnds() {
+        let hwnd = window.0 as isize;
+        // SAFETY: Read-only window state queries on a validated HWND.
+        unsafe {
+            if !IsWindowVisible(window).as_bool()
+                || IsIconic(window).as_bool()
+                || !IsZoomed(window).as_bool()
+                || is_cloaked(window)
+            {
+                continue;
+            }
+            let style = GetWindowLongW(window, GWL_STYLE) as u32;
+            if style & WS_CHILD.0 != 0 {
+                continue;
+            }
+        }
+        let Some((monitor, work)) = monitor_rects_for(window) else {
+            continue;
+        };
+        if monitor != dock_screen {
+            continue;
+        }
+        let Some(visible) = visible_rect(hwnd) else {
+            continue;
+        };
+        let Some((whole, _)) = screen_rect(hwnd) else {
+            continue;
+        };
+        let (x, y, w, h) = match edge {
+            crate::appbar::Edge::Bottom
+                if work.bottom >= strip.bottom - 2
+                    && visible.bottom <= strip.top + 8
+                    && visible.bottom < work.bottom =>
+            {
+                (
+                    whole.left,
+                    whole.top,
+                    whole.right - whole.left,
+                    whole.bottom - whole.top + (work.bottom - visible.bottom),
+                )
+            }
+            crate::appbar::Edge::Left
+                if work.left <= strip.left + 2
+                    && visible.left >= strip.right - 8
+                    && visible.left > work.left =>
+            {
+                let shift = visible.left - work.left;
+                (
+                    whole.left - shift,
+                    whole.top,
+                    whole.right - whole.left + shift,
+                    whole.bottom - whole.top,
+                )
+            }
+            crate::appbar::Edge::Right
+                if work.right >= strip.right - 2
+                    && visible.right <= strip.left + 8
+                    && visible.right < work.right =>
+            {
+                (
+                    whole.left,
+                    whole.top,
+                    whole.right - whole.left + (work.right - visible.right),
+                    whole.bottom - whole.top,
+                )
+            }
+            _ => continue,
+        };
+        // SAFETY: Restores maximized window back to `work` edge without activating or restacking.
+        unsafe {
+            let _ = SetWindowPos(
+                window,
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+}
+
 /// Where a window that has just started minimizing was on screen, which by
 /// then it no longer says itself: it is already at -32000.
 ///
@@ -1655,5 +1881,42 @@ mod tests {
         assert_eq!(rise_above(clipped, clipped, monitor, strip), None);
         // Already full-height (`visible.top == work.top`): no-op.
         assert_eq!(rise_above(work_free, work_free, monitor, strip), None);
+    }
+
+    #[test]
+    fn dock_clearance_clamps_bottom_left_and_right_without_touching_non_overlapping() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let whole = RECT {
+            left: -8,
+            top: 20,
+            right: 1928,
+            bottom: 1088,
+        };
+        let visible = RECT {
+            left: 0,
+            top: 28,
+            right: 1920,
+            bottom: 1080,
+        };
+        if let Some(strip) = dock_strip_rect(crate::appbar::Edge::Bottom, screen, 92) {
+            assert_eq!(strip.top, 988);
+            let adj = dock_clearance_adjustment(crate::appbar::Edge::Bottom, whole, visible, strip);
+            assert_eq!(adj, Some((-8, 20, 1936, 976)));
+        }
+        if let Some(strip) = dock_strip_rect(crate::appbar::Edge::Left, screen, 92) {
+            assert_eq!(strip.right, 92);
+            let adj = dock_clearance_adjustment(crate::appbar::Edge::Left, whole, visible, strip);
+            assert_eq!(adj, Some((84, 20, 1844, 1068)));
+        }
+        if let Some(strip) = dock_strip_rect(crate::appbar::Edge::Right, screen, 92) {
+            assert_eq!(strip.left, 1828);
+            let adj = dock_clearance_adjustment(crate::appbar::Edge::Right, whole, visible, strip);
+            assert_eq!(adj, Some((-8, 20, 1844, 1068)));
+        }
     }
 }

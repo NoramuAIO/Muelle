@@ -172,6 +172,7 @@ impl MenuBar {
         // Right side, from the edge inward.
         let mut right = width - px(SIDE_MARGIN);
         let status = look.status;
+        let show = look.widgets.right_items;
         let symbol = |layers: &[(char, f32)]| gfx.glyph_brush(layers, scale, ink);
         let mut items: Vec<(LabelBrush, Action)> = Vec::new();
         // The notification bell, when chosen, takes the very end of the bar.
@@ -181,48 +182,58 @@ impl MenuBar {
                 Action::Notifications,
             ));
         }
-        items.push((
-            gfx.text_brush_sized(&look.clock, scale, font_size, false, ink)?,
-            Action::Clock,
-        ));
-        items.push((gfx.control_center_brush(scale, ink)?, Action::QuickSettings));
+        if show.clock {
+            items.push((
+                gfx.text_brush_sized(&look.clock, scale, font_size, false, ink)?,
+                Action::Clock,
+            ));
+        }
+        if show.control_center {
+            items.push((gfx.control_center_brush(scale, ink)?, Action::QuickSettings));
+        }
         // Privacy indicators, as the Windows tray shows them: something is
         // using the microphone or camera right now.
-        let privacy = status.privacy;
-        for (on, glyph, action) in [
-            (privacy.microphone, glyph::MICROPHONE, Action::Microphone),
-            (privacy.camera, glyph::CAMERA, Action::Camera),
-        ] {
-            if on {
-                items.push((symbol(&[(glyph, 1.0)])?, action));
+        if show.privacy {
+            let privacy = status.privacy;
+            for (on, glyph, action) in [
+                (privacy.microphone, glyph::MICROPHONE, Action::Microphone),
+                (privacy.camera, glyph::CAMERA, Action::Camera),
+            ] {
+                if on {
+                    items.push((symbol(&[(glyph, 1.0)])?, action));
+                }
             }
         }
-        if status.buttons.search {
+        if show.search && status.buttons.search {
             items.push((symbol(&[(glyph::SEARCH, 1.0)])?, Action::Search));
         }
-        if status.bluetooth_on {
+        if show.bluetooth && status.bluetooth_on {
             items.push((symbol(&[(glyph::BLUETOOTH, 1.0)])?, Action::Bluetooth));
         }
         // The control center already opens all of quick settings: the network
         // icon goes straight to the list of networks (issue #55).
-        match status.network {
-            Network::Wifi { bars, has_internet } => {
-                items.push((
-                    gfx.wifi_brush(bars, has_internet, scale, ink)?,
-                    Action::Network,
-                ));
-            }
-            Network::Ethernet => {
-                items.push((symbol(&[(glyph::ETHERNET, 1.0)])?, Action::Network));
-            }
-            Network::Offline => {
-                items.push((symbol(&[(glyph::OFFLINE, 1.0)])?, Action::Network));
-            }
-            Network::Airplane => {
-                items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
+        if show.network {
+            match status.network {
+                Network::Wifi { bars, has_internet } => {
+                    items.push((
+                        gfx.wifi_brush(bars, has_internet, scale, ink)?,
+                        Action::Network,
+                    ));
+                }
+                Network::Ethernet => {
+                    items.push((symbol(&[(glyph::ETHERNET, 1.0)])?, Action::Network));
+                }
+                Network::Offline => {
+                    items.push((symbol(&[(glyph::OFFLINE, 1.0)])?, Action::Network));
+                }
+                Network::Airplane => {
+                    items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
+                }
             }
         }
-        if let Some(volume) = status.volume {
+        if show.sound
+            && let Some(volume) = status.volume
+        {
             let speaker = if volume.muted {
                 glyph::MUTE
             } else {
@@ -231,7 +242,9 @@ impl MenuBar {
             items.push((symbol(&[(speaker, 1.0)])?, Action::Sound));
         }
         let mut battery_label = None;
-        if let Some(battery) = look.battery {
+        if show.battery
+            && let Some(battery) = look.battery
+        {
             if status.battery_percentage {
                 battery_label = Some((
                     items.len(),
@@ -250,46 +263,54 @@ impl MenuBar {
             ));
         }
         let mut accessory_labels = Vec::new();
-        for device in look.accessories.into_iter().flatten().rev() {
-            let value = device
-                .percent
-                .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
-            accessory_labels.push((
-                items.len(),
-                gfx.text_brush_sized(&value, scale, font_size, false, ink)?,
-            ));
-            let icon = match device.kind {
-                AccessoryKind::Mouse => glyph::MOUSE,
-                AccessoryKind::Keyboard => glyph::KEYBOARD,
-                AccessoryKind::Headset => glyph::HEADSET,
-                AccessoryKind::Gamepad => glyph::GAMEPAD,
-            };
-            items.push((symbol(&[(icon, 1.0)])?, Action::AccessoryIndicator));
+        if show.accessories {
+            for device in look.accessories.into_iter().flatten().rev() {
+                let value = device
+                    .percent
+                    .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
+                accessory_labels.push((
+                    items.len(),
+                    gfx.text_brush_sized(&value, scale, font_size, false, ink)?,
+                ));
+                let icon = match device.kind {
+                    AccessoryKind::Mouse => glyph::MOUSE,
+                    AccessoryKind::Keyboard => glyph::KEYBOARD,
+                    AccessoryKind::Headset => glyph::HEADSET,
+                    AccessoryKind::Gamepad => glyph::GAMEPAD,
+                };
+                items.push((symbol(&[(icon, 1.0)])?, Action::AccessoryIndicator));
+            }
         }
-        if let Some(language) = &look.input {
+        if show.input_language
+            && let Some(language) = &look.input
+        {
             items.push((
                 gfx.text_brush(language, scale, false, ink)?,
                 Action::InputLanguage,
             ));
         }
-        for icon in look.tray.icons().iter().rev() {
-            let side = px(16.0);
-            items.push((
-                LabelBrush {
-                    brush: gfx.icon_brush(&icon.image, side as u32)?,
-                    width: side,
-                    height: side,
-                },
-                Action::TrayIcon(icon.id),
-            ));
+        if show.tray_icons {
+            for icon in look.tray.icons().iter().rev() {
+                let side = px(16.0);
+                items.push((
+                    LabelBrush {
+                        brush: gfx.icon_brush(&icon.image, side as u32)?,
+                        width: side,
+                        height: side,
+                    },
+                    Action::TrayIcon(icon.id),
+                ));
+            }
         }
         // The notification area (antivirus, OneDrive, apps in the background)
         // lives only in the hidden taskbar; this arrow opens its flyout.
-        items.push((symbol(&[(glyph::HIDDEN_ICONS, 1.0)])?, Action::HiddenIcons));
-        if status.buttons.task_view {
+        if show.hidden_icons {
+            items.push((symbol(&[(glyph::HIDDEN_ICONS, 1.0)])?, Action::HiddenIcons));
+        }
+        if show.task_view && status.buttons.task_view {
             items.push((symbol(&[(glyph::TASK_VIEW, 1.0)])?, Action::TaskView));
         }
-        if status.buttons.widgets {
+        if show.widgets && status.buttons.widgets {
             items.push((symbol(&[(glyph::WIDGETS, 1.0)])?, Action::Widgets));
         }
         let mut speaker = None;

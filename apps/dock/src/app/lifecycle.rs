@@ -245,6 +245,7 @@ pub fn run() -> Result<()> {
             gfx,
             target,
             appbar: AppBar::register(visual, APPBAR_CALLBACK),
+            dock_clearance: None,
             taskbar_worker: None,
             taskbar_retry: false,
             taskbar_attempts: 0,

@@ -43,6 +43,22 @@ export interface StartContextMenuConfig {
   createDesktopShortcut: boolean;
   uninstall: boolean;
 }
+export interface MenuBarRightItemsConfig {
+  clock: boolean;
+  controlCenter: boolean;
+  privacy: boolean;
+  search: boolean;
+  bluetooth: boolean;
+  network: boolean;
+  sound: boolean;
+  battery: boolean;
+  accessories: boolean;
+  inputLanguage: boolean;
+  trayIcons: boolean;
+  hiddenIcons: boolean;
+  taskView: boolean;
+  widgets: boolean;
+}
 export type DetailedConfigSection =
   | "dock"
   | "menubar"
@@ -65,6 +81,7 @@ export interface DockDetailedConfig {
   showSeparators: boolean;
   hidingBackground: string | null;
   hidingOpacity: number | null;
+  rightItems: MenuBarRightItemsConfig;
 }
 export interface MenuBarDetailedConfig {
   heightPx: number;
@@ -77,6 +94,7 @@ export interface MenuBarDetailedConfig {
   keepWindowsBelow: boolean;
   hidingBackground: string | null;
   hidingOpacity: number | null;
+  rightItems: MenuBarRightItemsConfig;
 }
 export interface CalendarDetailedConfig {
   widthPx: number;
@@ -227,6 +245,7 @@ export interface Config {
   menuBarKeepWindowsBelow?: boolean;
   menuBarHidingBackground?: string | null;
   menuBarHidingOpacity?: number | null;
+  menuBarRightItems?: MenuBarRightItemsConfig;
   menuBar: boolean;
   menuBarAutoHide: boolean;
   menuBarSmartHide?: boolean;

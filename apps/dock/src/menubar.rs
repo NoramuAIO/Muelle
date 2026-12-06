@@ -38,7 +38,7 @@ use muelle_shell::{
     accessories::{Kind as AccessoryKind, Snapshot as AccessorySnapshot},
     appbar::AppBar,
     status::{AudioWatch, Network, NetworkWatch, Privacy, TaskbarButtons, Volume},
-    system::Battery,
+    system::{self, Battery},
     watch::RegistryWatch,
 };
 use std::{
@@ -46,15 +46,17 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
+    Foundation::TimeSpan,
     UI::Composition::{
-        CompositionBrush, CompositionRoundedRectangleGeometry, CompositionScopedBatch,
-        CompositionSurfaceBrush, ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+        CompositionBrush, CompositionObject, CompositionRoundedRectangleGeometry,
+        CompositionScopedBatch, CompositionSurfaceBrush, Compositor, ContainerVisual,
+        Desktop::DesktopWindowTarget, SpriteVisual,
     },
     Win32::{
         Foundation::{HWND, POINT, RECT},
         UI::WindowsAndMessaging::{HHOOK, WM_APP},
     },
-    core::Interface,
+    core::{Interface, h},
 };
 use windows_numerics::{Vector2, Vector3};
 
@@ -106,6 +108,8 @@ const BLUETOOTH_CHANGED: u32 = WM_APP + 34;
 const MUSIC_FOCUS_LOST: u32 = WM_APP + 35;
 const VOLUME_TIMER: usize = 4;
 const PROGRESS_TIMER: usize = 5;
+const VOLUME_HUD_TIMER: usize = 11;
+const VOLUME_HUD_TIMEOUT_MS: u32 = 1_400;
 /// The system monitor's samples (issue #64): every 2 s while it shows, and
 /// a first one soon after it appears.
 const MONITOR_TIMER: usize = 6;
@@ -139,8 +143,8 @@ const CLOCK_TIMER: usize = 1;
 const POINTER_TIMER: usize = 2;
 const POINTER_CHECK_MS: u32 = 100;
 const HIDE_ANIMATION_TIMER: usize = 3;
-const REVEAL_MS: u32 = 180;
-const HIDE_MS: u32 = 130;
+const REVEAL_MS: u32 = 220;
+const HIDE_MS: u32 = 180;
 // Recovery only; normal completion comes from the compositor, not this timer.
 const HIDE_FALLBACK_MS: u32 = HIDE_MS + 250;
 const HIDE_ANIMATION_DONE: u32 = WM_APP + 29;
@@ -236,6 +240,7 @@ pub struct MenuBarWidgets {
     pub clock_opens_notification_center: bool,
     pub hiding_bg: Option<[u8; 3]>,
     pub hiding_opacity: Option<u8>,
+    pub right_items: muelle_config::MenuBarRightItemsConfig,
 }
 
 impl Default for MenuBarWidgets {
@@ -252,6 +257,7 @@ impl Default for MenuBarWidgets {
             clock_opens_notification_center: true,
             hiding_bg: None,
             hiding_opacity: None,
+            right_items: muelle_config::MenuBarRightItemsConfig::default(),
         }
     }
 }
@@ -456,6 +462,7 @@ struct ExitAnimation {
 /// Only these retained visuals move during a volume gesture. Album artwork,
 /// track labels and the rest of the menu bar keep their existing visual tree.
 struct VolumeControls {
+    compositor: Compositor,
     fill: CompositionRoundedRectangleGeometry,
     value: SpriteVisual,
     geometry: IslandGeometry,
@@ -466,13 +473,35 @@ struct VolumeControls {
 
 /// Only the progress fill and time labels change while the popup is open.
 struct ProgressControls {
+    compositor: Compositor,
     fill: CompositionRoundedRectangleGeometry,
     elapsed: SpriteVisual,
     total: SpriteVisual,
     geometry: IslandGeometry,
     width: f32,
+    filled_w: Option<f32>,
     elapsed_seconds: Option<u64>,
     total_seconds: Option<u64>,
+}
+
+fn animate_geometry_vec2(
+    compositor: &Compositor,
+    geom: &CompositionRoundedRectangleGeometry,
+    property: &windows::core::HSTRING,
+    target: Vector2,
+    duration_ms: i64,
+) -> Result<()> {
+    let anim = compositor.CreateVector2KeyFrameAnimation()?;
+    anim.SetDuration(TimeSpan {
+        Duration: duration_ms * 10_000,
+    })?;
+    anim.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+    let ease = compositor
+        .CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
+    anim.InsertKeyFrameWithEasingFunction(1.0, target, &ease)?;
+    let obj: CompositionObject = geom.cast()?;
+    obj.StartAnimation(property, &anim)?;
+    Ok(())
 }
 
 impl ProgressControls {
@@ -480,7 +509,25 @@ impl ProgressControls {
         let position = timeline.position_at(now);
         let px = |v| self.geometry.px(v);
         let filled = self.width * (position.as_secs_f64() / timeline.duration.as_secs_f64()) as f32;
-        self.fill.SetSize(Vector2::new(filled, px(4.0)))?;
+        let target_size = Vector2::new(filled, px(4.0));
+        let prev = self.filled_w.replace(filled);
+        if let Some(prev) = prev
+            && (filled - prev).abs() >= 0.25
+            && system::animations_enabled()
+        {
+            let ms = if (filled - prev).abs() > px(12.0) {
+                180
+            } else {
+                230
+            };
+            if animate_geometry_vec2(&self.compositor, &self.fill, h!("Size"), target_size, ms)
+                .is_err()
+            {
+                self.fill.SetSize(target_size)?;
+            }
+        } else {
+            self.fill.SetSize(target_size)?;
+        }
         self.fill
             .SetCornerRadius(Vector2::new(px(2.0).min(filled / 2.0), px(2.0)))?;
         for (visual, cached, seconds, right) in [
@@ -529,9 +576,20 @@ impl VolumeControls {
         }
         let px = |v| self.geometry.px(v);
         let filled = self.height * f32::from(percent) / 100.0;
-        self.fill.SetSize(Vector2::new(px(4.0), filled))?;
-        self.fill
-            .SetOffset(Vector2::new(0.0, self.height - filled))?;
+        let size = Vector2::new(px(4.0), filled);
+        let offset = Vector2::new(0.0, self.height - filled);
+        if self.position_percent.is_some() && system::animations_enabled() {
+            let s_err = animate_geometry_vec2(&self.compositor, &self.fill, h!("Size"), size, 90);
+            let o_err =
+                animate_geometry_vec2(&self.compositor, &self.fill, h!("Offset"), offset, 90);
+            if s_err.is_err() || o_err.is_err() {
+                self.fill.SetSize(size)?;
+                self.fill.SetOffset(offset)?;
+            }
+        } else {
+            self.fill.SetSize(size)?;
+            self.fill.SetOffset(offset)?;
+        }
         self.fill
             .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
         self.position_percent = Some(percent);
@@ -652,6 +710,7 @@ pub struct MenuBar {
     pending_volume: Option<u8>,
     volume_target: Option<u8>,
     volume_wheel_accum: i32,
+    volume_hud_open: bool,
     volume_controls: Option<VolumeControls>,
     progress_controls: Option<ProgressControls>,
     progress_timer: bool,
@@ -723,6 +782,7 @@ pub enum MirrorEvent {
     FinishPanelClose(Option<usize>),
     Scroll(POINT, i16),
     VolumeFlush,
+    VolumeHudTick,
     ProgressTick,
     Dismiss,
 }

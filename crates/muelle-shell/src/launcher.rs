@@ -297,11 +297,16 @@ pub fn open_power_settings() {
     let _ = open("ms-settings:powersleep");
 }
 
+/// Opens Windows' Ethernet settings page directly (Settings -> Network & internet -> Ethernet).
+pub fn open_ethernet_settings() {
+    let _ = open("ms-settings:network-ethernet");
+}
+
 /// The list of available networks, as the Wi-Fi icon shows it on macOS,
 /// instead of all of quick settings (which the control center icon already
-/// opens, issue #55). Falls back to quick settings if the URI is unavailable.
+/// opens, issue #55). Falls back to Wi-Fi Settings before Quick Settings.
 pub fn open_network_list() {
-    if open("ms-availablenetworks:").is_err() {
+    if open("ms-availablenetworks:").is_err() && open("ms-settings:network-wifi").is_err() {
         open_quick_settings();
     }
 }

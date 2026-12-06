@@ -310,7 +310,13 @@ impl MenuBar {
                 _ => launcher::open_notifications(),
             },
             Some(Action::Power) => launcher::open_power_settings(),
-            Some(Action::Network) => launcher::open_network_list(),
+            Some(Action::Network) => match self.status.network {
+                Network::Ethernet => launcher::open_ethernet_settings(),
+                Network::Airplane => {
+                    let _ = launcher::open("ms-settings:network-airplanemode");
+                }
+                Network::Wifi { .. } | Network::Offline => launcher::open_network_list(),
+            },
             // Without an output device there is nothing to slide: Windows'
             // own sound page says why.
             Some(Action::Sound) if self.status.volume.is_none() => launcher::open_sound(),
@@ -380,6 +386,18 @@ impl MenuBar {
         }
         let screen = self.look.as_ref().map_or(self.bounds, |look| look.screen);
         Some((screen, self.bounds))
+    }
+
+    /// Returns true if `(x, y)` hits the Task View switcher icon in the menu bar.
+    pub fn task_view_anchor(&self, x: f32, y: f32) -> bool {
+        let height = (self.bounds.bottom - self.bounds.top) as f32;
+        if y < 0.0 || y >= height {
+            return false;
+        }
+        self.zones
+            .iter()
+            .find(|(left, right, _)| x >= *left && x < *right)
+            .is_some_and(|(_, _, action)| *action == Action::TaskView)
     }
 
     /// If `(x, y)` hits a wireless accessory battery indicator, returns display + center anchor.

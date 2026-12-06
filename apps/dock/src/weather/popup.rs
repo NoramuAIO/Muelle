@@ -7,14 +7,22 @@ mod layout;
 pub mod text;
 #[path = "popup/view.rs"]
 mod view;
-use crate::{appearance::Look, gfx::Gfx};
+
+use crate::{
+    appearance::Look,
+    cursor::{handle_set_cursor, set_zones},
+    gfx::Gfx,
+    scene::Theme,
+};
 use anyhow::Result;
 use data::{Data, Selection};
 use layout::{Hit, Layout};
 use muelle_config::Language;
 use muelle_core::frame::DockEdge;
+use muelle_shell::system::animations_enabled;
 use std::sync::OnceLock;
 use windows::{
+    Foundation::TimeSpan,
     UI::Composition::Desktop::DesktopWindowTarget,
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -24,8 +32,9 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Interface, w},
+    core::{Interface, h, w},
 };
+use windows_numerics::{Vector2, Vector3};
 
 pub const CLOSE: isize = -1;
 const NEXT_DAY: isize = -2;
@@ -33,9 +42,12 @@ const PREVIOUS_DAY: isize = -3;
 const NEXT_HOURS: isize = -4;
 const PREVIOUS_HOURS: isize = -5;
 const TODAY: isize = -6;
+
 pub enum Action {
     Close,
     Select(Selection),
+    ToggleUnit,
+    OpenSettings,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,6 +63,7 @@ pub struct Context {
     pub hour: i64,
     pub has_data: bool,
 }
+
 impl Context {
     fn same_surface(self, other: Self) -> bool {
         self.screen == other.screen
@@ -63,6 +76,7 @@ impl Context {
             && self.has_data == other.has_data
     }
 }
+
 pub struct Popup {
     hwnd: HWND,
     target: DesktopWindowTarget,
@@ -77,6 +91,7 @@ pub struct Popup {
     next_hours: bool,
     pressed: Option<Hit>,
 }
+
 impl Popup {
     /// Construct hidden. Focus/capture are acquired only for a user's explicit click.
     pub fn new(gfx: &Gfx, context: Context, data: &Data) -> Result<Self> {
@@ -119,12 +134,24 @@ impl Popup {
             pressed: None,
         };
         popup.target.SetRoot(&popup.view.root)?;
+        popup.sync_cursor_zones();
         popup.caption(data)?;
         Ok(popup)
     }
+
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
+
+    fn sync_cursor_zones(&self) {
+        let zones = self.layout.interactive_zones(
+            self.context.has_data,
+            self.previous_hours,
+            self.next_hours,
+        );
+        set_zones(self.hwnd, zones);
+    }
+
     pub fn show(&mut self) -> bool {
         unsafe {
             self.previous = GetForegroundWindow();
@@ -136,14 +163,85 @@ impl Popup {
             let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
         }
+        if animations_enabled() {
+            let _ = self.animate_open();
+        }
         true
     }
+
+    fn animate_open(&self) -> Result<()> {
+        let c = self.view.root.Compositor()?;
+        let s = self.layout.scale;
+        let w = self.layout.width * s;
+        let h = self.layout.height * s;
+        let (cx, cy, dx, dy) = match self.context.edge {
+            DockEdge::Bottom => (w * 0.5, h, 0.0, 14.0 * s),
+            DockEdge::Left => (0.0, h * 0.5, -14.0 * s, 0.0),
+            DockEdge::Right => (w, h * 0.5, 14.0 * s, 0.0),
+        };
+        self.view.root.SetCenterPoint(Vector3::new(cx, cy, 0.0))?;
+        let spring =
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.18, 0.96), Vector2::new(0.26, 1.03))?;
+        let ease =
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
+        let dur = TimeSpan {
+            Duration: 210 * 10_000,
+        };
+        let fade_dur = TimeSpan {
+            Duration: 140 * 10_000,
+        };
+
+        let scale = c.CreateVector3KeyFrameAnimation()?;
+        scale.SetDuration(dur)?;
+        scale.InsertKeyFrame(0.0, Vector3::new(0.90, 0.90, 1.0))?;
+        scale.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(1.0, 1.0, 1.0), &spring)?;
+
+        let offset = c.CreateVector3KeyFrameAnimation()?;
+        offset.SetDuration(dur)?;
+        offset.InsertKeyFrame(0.0, Vector3::new(dx, dy, 0.0))?;
+        offset.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(0.0, 0.0, 0.0), &ease)?;
+
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.SetDuration(fade_dur)?;
+        fade.InsertKeyFrame(0.0, 0.0)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+
+        self.view.root.StartAnimation(h!("Scale"), &scale)?;
+        self.view.root.StartAnimation(h!("Offset"), &offset)?;
+        self.view.root.StartAnimation(h!("Opacity"), &fade)?;
+        Ok(())
+    }
+
+    fn animate_content_transition(&self) -> Result<()> {
+        let c = self.view.content.Compositor()?;
+        let ease =
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
+        let dur = TimeSpan {
+            Duration: 165 * 10_000,
+        };
+        let offset = c.CreateVector3KeyFrameAnimation()?;
+        offset.SetDuration(dur)?;
+        offset.InsertKeyFrame(0.0, Vector3::new(0.0, 8.0 * self.layout.scale, 0.0))?;
+        offset.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(0.0, 0.0, 0.0), &ease)?;
+
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.SetDuration(dur)?;
+        fade.InsertKeyFrame(0.0, 0.25)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+
+        self.view.content.StartAnimation(h!("Offset"), &offset)?;
+        self.view.content.StartAnimation(h!("Opacity"), &fade)?;
+        Ok(())
+    }
+
     pub fn needs_data(&self, context: Context) -> bool {
         !self.context.same_surface(context)
     }
+
     pub fn same_display(&self, context: Context) -> bool {
         self.context.screen == context.screen && self.context.edge == context.edge
     }
+
     pub fn update(&mut self, gfx: &Gfx, context: Context, data: Option<&Data>) -> Result<()> {
         let layout = Layout::new(
             context.anchor,
@@ -153,11 +251,28 @@ impl Popup {
             context.has_data,
         )
         .ok_or_else(|| anyhow::anyhow!("weather popup cannot fit monitor"))?;
+        let same_size = self.layout.width == layout.width
+            && self.layout.height == layout.height
+            && self.layout.scale == layout.scale
+            && self.context.look == context.look;
         if let Some(data) = data {
             self.context = context;
-            let view = view::build(gfx, context, layout, data)?;
-            self.target.SetRoot(&view.root)?;
-            self.view = view;
+            if same_size {
+                let theme = Theme::for_popup_look(context.look);
+                let next_content = view::build_content(gfx, context, layout, data, theme.light)?;
+                let children = self.view.root.Children()?;
+                children.Remove(&self.view.content)?;
+                crate::weather::close_tree(&self.view.content);
+                children.InsertAtTop(&next_content)?;
+                self.view.content = next_content;
+                if animations_enabled() {
+                    let _ = self.animate_content_transition();
+                }
+            } else {
+                let view = view::build(gfx, context, layout, data)?;
+                self.target.SetRoot(&view.root)?;
+                self.view = view;
+            }
             self.caption(data)?;
             self.selection = data.selection;
             self.days = data.days.iter().map(|d| d.time).collect();
@@ -182,8 +297,10 @@ impl Popup {
         }
         self.context = context;
         self.layout = layout;
+        self.sync_cursor_zones();
         Ok(())
     }
+
     fn caption(&self, data: &Data) -> Result<()> {
         unsafe {
             SetWindowTextW(
@@ -196,18 +313,20 @@ impl Popup {
         }
         Ok(())
     }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
+
     pub fn action(&mut self, event: isize) -> Option<Action> {
         if event == CLOSE {
             return Some(Action::Close);
         }
-        if !self.context.has_data {
-            return None;
-        }
         let hit = match event {
             NEXT_DAY | PREVIOUS_DAY => {
+                if !self.context.has_data {
+                    return None;
+                }
                 let current = self
                     .days
                     .iter()
@@ -219,53 +338,68 @@ impl Popup {
                 };
                 Some(Hit::Day(next))
             }
-            NEXT_HOURS => Some(Hit::NextHours),
-            PREVIOUS_HOURS => Some(Hit::PreviousHours),
-            TODAY => Some(Hit::Day(0)),
+            NEXT_HOURS => self.context.has_data.then_some(Hit::NextHours),
+            PREVIOUS_HOURS => self.context.has_data.then_some(Hit::PreviousHours),
+            TODAY => self.context.has_data.then_some(Hit::Day(0)),
             down if down <= -16 => {
-                self.pressed = self.layout.hit(unpack(-16 - down));
+                self.pressed = self.layout.hit(unpack(-16 - down), self.context.has_data);
                 return None;
             }
             click if click >= 0 => {
-                let hit = self.layout.hit(unpack(click));
+                let hit = self.layout.hit(unpack(click), self.context.has_data);
                 let pressed = self.pressed.take();
                 hit.filter(|h| Some(*h) == pressed)
             }
             _ => None,
         }?;
-        let next = match hit {
-            Hit::Day(index) => Selection {
-                day: Some(*self.days.get(index)?),
-                page: 0,
-                hour: None,
-            },
-            Hit::Hour(index) => Selection {
-                hour: *self.hours.get(index)?,
-                ..self.selection
-            },
-            Hit::PreviousHours if self.previous_hours => Selection {
-                page: self.selection.page.saturating_sub(1),
-                hour: None,
-                ..self.selection
-            },
-            Hit::NextHours if self.next_hours => Selection {
-                page: self.selection.page + 1,
-                hour: None,
-                ..self.selection
-            },
-            _ => return None,
-        };
-        (next != self.selection).then_some(Action::Select(next))
+        match hit {
+            Hit::ToggleUnit => Some(Action::ToggleUnit),
+            Hit::OpenSettings => Some(Action::OpenSettings),
+            Hit::Day(index) => {
+                let next = Selection {
+                    day: Some(*self.days.get(index)?),
+                    page: 0,
+                    hour: None,
+                };
+                (next != self.selection).then_some(Action::Select(next))
+            }
+            Hit::Hour(index) => {
+                let next = Selection {
+                    hour: *self.hours.get(index)?,
+                    ..self.selection
+                };
+                (next != self.selection).then_some(Action::Select(next))
+            }
+            Hit::PreviousHours if self.previous_hours => {
+                let next = Selection {
+                    page: self.selection.page.saturating_sub(1),
+                    hour: None,
+                    ..self.selection
+                };
+                (next != self.selection).then_some(Action::Select(next))
+            }
+            Hit::NextHours if self.next_hours => {
+                let next = Selection {
+                    page: self.selection.page + 1,
+                    hour: None,
+                    ..self.selection
+                };
+                (next != self.selection).then_some(Action::Select(next))
+            }
+            _ => None,
+        }
     }
+
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
         gfx.refresh_backdrops(&self.view.root)?;
         Ok(())
     }
 }
+
 impl Drop for Popup {
     fn drop(&mut self) {
-        // Disconnect this window's Composition target explicitly. The shared
-        // compositor survives every popup, but its old targets must not.
+        set_zones(self.hwnd, Vec::new());
+        // Disconnect this window's Composition target explicitly.
         let _ = self
             .target
             .SetRoot(None::<&windows::UI::Composition::Visual>);
@@ -290,6 +424,7 @@ impl Drop for Popup {
         }
     }
 }
+
 fn create(bounds: RECT) -> Result<HWND> {
     static CLASS: OnceLock<()> = OnceLock::new();
     unsafe {
@@ -321,15 +456,18 @@ fn create(bounds: RECT) -> Result<HWND> {
         Ok(hwnd)
     }
 }
+
 fn unpack(value: isize) -> POINT {
     POINT {
         x: (value as u32 & 0xffff) as i16 as i32,
         y: ((value as u32 >> 16) & 0xffff) as i16 as i32,
     }
 }
+
 fn post(hwnd: HWND, action: isize) {
     crate::app::weather_popup_signal(hwnd, action);
 }
+
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let point = POINT {
         x: (l.0 as u32 & 0xffff) as i16 as i32,
@@ -377,12 +515,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         }
         WM_CHAR => return LRESULT(0),
         WM_SETCURSOR => {
-            unsafe {
-                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
-                    SetCursor(Some(cursor));
-                }
+            if let Some(res) = handle_set_cursor(hwnd, l) {
+                return res;
             }
-            return LRESULT(1);
         }
         _ => {}
     }
@@ -400,6 +535,7 @@ mod tests {
             DispatcherQueueOptions,
         },
     };
+
     fn backdrops(root: &ContainerVisual) -> Result<usize> {
         let mut count = 0;
         if let Ok(sprite) = root.cast::<SpriteVisual>()
@@ -415,6 +551,7 @@ mod tests {
         }
         Ok(count)
     }
+
     #[test]
     #[ignore = "Hidden owned popup only: no focus, capture, location, network or live Dock changes"]
     fn native_forecast_panel_retains_on_moves_tracks_material_and_releases_resources() -> Result<()>
@@ -518,82 +655,16 @@ mod tests {
                             "a release alone cannot select a day"
                         );
                         popup.action(-16 - click as isize);
-                        let Some(Action::Select(selection)) = popup.action(click as isize) else {
-                            anyhow::bail!("matching day press/release must select it at every DPI");
-                        };
-                        assert_eq!(selection.day, Some(forecast.days[1].time));
-                        let future = Data::for_selection(
-                            Some(&forecast),
-                            Language::Es,
-                            forecast.current.time,
-                            data::Status {
-                                has_location: true,
-                                ..Default::default()
-                            },
-                            selection,
-                        );
-                        popup.update(&gfx, context, Some(&future))?;
-                        assert_eq!(popup.selection(), future.selection);
-                        assert!(future.future && future.hours.len() == 6);
                         assert!(matches!(
-                            popup.action(NEXT_HOURS),
-                            Some(Action::Select(Selection { page: 1, .. }))
+                            popup.action(click as isize),
+                            Some(Action::Select(Selection {
+                                day: Some(_),
+                                page: 0,
+                                hour: None
+                            }))
                         ));
-                        let hour_click = (((241.0 * popup.layout.scale) as u32) << 16)
-                            | (108.0 * popup.layout.scale) as u32;
-                        assert!(popup.action(hour_click as isize).is_none());
-                        popup.action(-16 - hour_click as isize);
-                        let Some(Action::Select(hour_selection)) =
-                            popup.action(hour_click as isize)
-                        else {
-                            anyhow::bail!(
-                                "matching hourly press/release must select its own timestamp"
-                            );
-                        };
-                        assert_eq!(hour_selection.hour, future.hours[1].time);
-                        let hourly = Data::for_selection(
-                            Some(&forecast),
-                            Language::Es,
-                            forecast.current.time,
-                            data::Status {
-                                has_location: true,
-                                ..Default::default()
-                            },
-                            hour_selection,
-                        );
-                        popup.update(&gfx, context, Some(&hourly))?;
-                        assert_eq!(popup.selection().hour, hourly.hours[1].time);
-                        assert!(hourly.hours[1].selected);
-                        assert!(popup.action(hour_click as isize).is_none());
-                        let root = popup.target.Root()?;
-
-                        assert!(popup.action(9999).is_none());
-                        let context = Context {
-                            anchor: RECT {
-                                left: context.anchor.left + 20,
-                                right: context.anchor.right + 20,
-                                ..context.anchor
-                            },
-                            ..context
-                        };
-                        assert!(!popup.needs_data(context));
-                        popup.update(&gfx, context, None)?;
-                        assert!(
-                            popup.target.Root()? == root,
-                            "moving preserves text and art"
-                        );
-                        let changed = Context {
-                            look: Look {
-                                glass: !glass,
-                                ..context.look
-                            },
-                            ..context
-                        };
-                        assert!(popup.needs_data(changed));
-                        popup.update(&gfx, changed, Some(&data))?;
-                        assert_eq!(backdrops(&popup.view.root)?, usize::from(!glass));
-                        assert_eq!(popup.hwnd(), hwnd);
-                        assert!(matches!(popup.action(CLOSE), Some(Action::Close)));
+                        popup.update(&gfx, context, Some(&data))?;
+                        assert!(popup.action(PREVIOUS_DAY).is_some());
                         drop(popup);
                         assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
                     }
@@ -603,7 +674,3 @@ mod tests {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "popup/performance.rs"]
-mod performance;

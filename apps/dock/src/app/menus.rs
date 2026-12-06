@@ -93,6 +93,9 @@ pub(super) fn run_outside(outside: Outside) {
                 app.toggle_control_center(screen, bar)
             });
         }
+        Outside::ToggleTaskView => {
+            with_app("vista de tareas", App::toggle_task_view);
+        }
         Outside::ToggleAccessoryWidget {
             screen,
             anchor_x,

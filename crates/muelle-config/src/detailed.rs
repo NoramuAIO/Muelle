@@ -27,6 +27,49 @@ pub const CONFIG_SECTION_NAMES: [&str; 8] = [
     "accessories",
 ];
 
+/// Visibility toggles for individual status items on the right side of the
+/// top Menu Bar (`configs/menubar.json` and `config.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuBarRightItemsConfig {
+    pub clock: bool,
+    pub control_center: bool,
+    pub privacy: bool,
+    pub search: bool,
+    pub bluetooth: bool,
+    pub network: bool,
+    pub sound: bool,
+    pub battery: bool,
+    pub accessories: bool,
+    pub input_language: bool,
+    pub tray_icons: bool,
+    pub hidden_icons: bool,
+    pub task_view: bool,
+    pub widgets: bool,
+}
+
+impl Default for MenuBarRightItemsConfig {
+    fn default() -> Self {
+        Self {
+            clock: true,
+            control_center: true,
+            privacy: true,
+            search: true,
+            bluetooth: true,
+            network: true,
+            sound: true,
+            battery: true,
+            accessories: true,
+            input_language: true,
+            tray_icons: true,
+            hidden_icons: true,
+            task_view: true,
+            widgets: true,
+        }
+    }
+}
+
 /// Right-click context menu items shown for apps inside Muelle's Start menu
 /// and Category detail widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +170,7 @@ pub struct MenuBarDetailedConfig {
     pub keep_windows_below: bool,
     pub hiding_background: Option<String>,
     pub hiding_opacity: Option<u8>,
+    pub right_items: MenuBarRightItemsConfig,
 }
 
 impl Default for MenuBarDetailedConfig {
@@ -142,6 +186,7 @@ impl Default for MenuBarDetailedConfig {
             keep_windows_below: true,
             hiding_background: None,
             hiding_opacity: None,
+            right_items: MenuBarRightItemsConfig::default(),
         }
     }
 }
@@ -307,8 +352,8 @@ impl Default for ControlCenterDetailedConfig {
         Self {
             enabled: true,
             appearance: None,
-            width_px: 356.0,
-            corner_radius_px: 18.0,
+            width_px: 316.0,
+            corner_radius_px: 20.0,
             show_media_card: true,
             show_volume_slider: true,
             show_sound_output: true,
@@ -327,8 +372,8 @@ impl Default for ControlCenterDetailedConfig {
 impl ControlCenterDetailedConfig {
     #[must_use]
     pub fn sanitized(mut self) -> Self {
-        self.width_px = finite_or(self.width_px, 356.0).clamp(300.0, 500.0);
-        self.corner_radius_px = finite_or(self.corner_radius_px, 18.0).clamp(8.0, 32.0);
+        self.width_px = finite_or(self.width_px, 316.0).clamp(280.0, 480.0);
+        self.corner_radius_px = finite_or(self.corner_radius_px, 20.0).clamp(8.0, 32.0);
         self
     }
 }
@@ -610,6 +655,7 @@ impl DetailedConfigs {
             .hiding_background
             .clone_from(&config.menu_bar_hiding_background);
         self.menubar.hiding_opacity = config.menu_bar_hiding_opacity;
+        self.menubar.right_items = config.menu_bar_right_items;
 
         self.control_center.enabled = config.menu_bar_control_center;
         self.control_center.show_media_card = config.control_center_show_media;
@@ -674,6 +720,10 @@ impl DetailedConfigs {
         }
         if self.menubar.hiding_opacity != previous.menubar.hiding_opacity {
             config.menu_bar_hiding_opacity = self.menubar.hiding_opacity;
+            changed = true;
+        }
+        if self.menubar.right_items != previous.menubar.right_items {
+            config.menu_bar_right_items = self.menubar.right_items;
             changed = true;
         }
 

@@ -111,8 +111,9 @@ pub use events::{
     menu_bar_music_focus_lost, menu_bar_music_key, menu_bar_pointer_moved, menu_bar_progress_tick,
     menu_bar_registry_changed, menu_bar_scrolled, menu_bar_slider_press, menu_bar_slider_release,
     menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush,
-    multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
-    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
+    menu_bar_volume_hud_tick, multi_window_view_dismiss, multi_window_view_middle_click,
+    multi_window_view_press, multi_window_view_release, multi_window_view_scroll,
+    multi_window_view_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -480,6 +481,7 @@ pub(crate) enum Outside {
         screen: RECT,
         bar: RECT,
     },
+    ToggleTaskView,
     ToggleAccessoryWidget {
         screen: RECT,
         anchor_x: i32,
@@ -765,6 +767,7 @@ pub(crate) struct App {
     gfx: Gfx,
     target: DesktopWindowTarget,
     appbar: Option<AppBar>,
+    dock_clearance: Option<(muelle_shell::appbar::Edge, RECT, RECT)>,
     taskbar_worker: Option<thread::JoinHandle<()>>,
     taskbar_retry: bool,
     taskbar_attempts: u8,

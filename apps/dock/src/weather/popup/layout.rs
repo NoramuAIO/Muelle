@@ -1,12 +1,16 @@
 use muelle_core::frame::DockEdge;
 use windows::Win32::Foundation::{POINT, RECT};
 
+use crate::cursor::HoverCursor;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Day(usize),
     Hour(usize),
     PreviousHours,
     NextHours,
+    ToggleUnit,
+    OpenSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,18 +20,75 @@ pub struct Layout {
     pub width: f32,
     pub height: f32,
 }
+
 impl Layout {
-    pub fn hit(self, point: POINT) -> Option<Hit> {
+    fn scaled_rect(&self, x: f32, y: f32, w: f32, h: f32) -> RECT {
+        RECT {
+            left: (x * self.scale).round() as i32,
+            top: (y * self.scale).round() as i32,
+            right: ((x + w) * self.scale).round() as i32,
+            bottom: ((y + h) * self.scale).round() as i32,
+        }
+    }
+
+    pub fn interactive_zones(
+        &self,
+        has_data: bool,
+        previous_hours: bool,
+        next_hours: bool,
+    ) -> Vec<(RECT, HoverCursor)> {
+        let mut zones = vec![
+            (self.scaled_rect(326.0, 14.0, 36.0, 24.0), HoverCursor::Hand),
+            (self.scaled_rect(368.0, 14.0, 28.0, 24.0), HoverCursor::Hand),
+        ];
+        if !has_data {
+            return zones;
+        }
+        if previous_hours {
+            zones.push((
+                self.scaled_rect(228.0, 172.0, 26.0, 24.0),
+                HoverCursor::Hand,
+            ));
+        }
+        if next_hours {
+            zones.push((
+                self.scaled_rect(258.0, 172.0, 26.0, 24.0),
+                HoverCursor::Hand,
+            ));
+        }
+        for i in 0..6 {
+            let x = 18.0 + i as f32 * 64.0;
+            zones.push((self.scaled_rect(x, 202.0, 60.0, 96.0), HoverCursor::Hand));
+        }
+        for i in 0..5 {
+            let y = 350.0 + i as f32 * 30.0;
+            zones.push((self.scaled_rect(24.0, y, 368.0, 29.0), HoverCursor::Hand));
+        }
+        zones
+    }
+
+    pub fn hit(self, point: POINT, has_data: bool) -> Option<Hit> {
         let (x, y) = (point.x as f32 / self.scale, point.y as f32 / self.scale);
-        if (20.0..380.0).contains(&x) && (338.0..488.0).contains(&y) {
-            Some(Hit::Day(((y - 338.0) / 30.0) as usize))
-        } else if (20.0..380.0).contains(&x) && (194.0..290.0).contains(&y) {
-            let offset = x - 20.0;
-            ((offset % 60.0) < 56.0).then_some(Hit::Hour((offset / 60.0) as usize))
-        } else if (165.0..190.0).contains(&y) {
-            if (221.0..245.0).contains(&x) {
+        if (14.0..38.0).contains(&y) {
+            if (326.0..362.0).contains(&x) {
+                return Some(Hit::ToggleUnit);
+            }
+            if (368.0..396.0).contains(&x) {
+                return Some(Hit::OpenSettings);
+            }
+        }
+        if !has_data {
+            return None;
+        }
+        if (24.0..392.0).contains(&x) && (350.0..500.0).contains(&y) {
+            Some(Hit::Day(((y - 350.0) / 30.0) as usize))
+        } else if (18.0..398.0).contains(&x) && (202.0..298.0).contains(&y) {
+            let offset = x - 18.0;
+            ((offset % 64.0) < 60.0).then_some(Hit::Hour((offset / 64.0) as usize))
+        } else if (172.0..196.0).contains(&y) {
+            if (228.0..254.0).contains(&x) {
                 Some(Hit::PreviousHours)
-            } else if (249.0..273.0).contains(&x) {
+            } else if (258.0..284.0).contains(&x) {
                 Some(Hit::NextHours)
             } else {
                 None
@@ -36,6 +97,7 @@ impl Layout {
             None
         }
     }
+
     pub fn new(
         anchor: RECT,
         screen: RECT,
@@ -46,9 +108,8 @@ impl Layout {
         if !requested.is_finite() || requested <= 0.0 {
             return None;
         }
-        let (width, height) = (400.0_f32, if has_data { 496.0_f32 } else { 188.0 });
+        let (width, height) = (416.0_f32, if has_data { 526.0_f32 } else { 198.0 });
         // Fit into the space away from the Dock, not the whole screen.
-        // Otherwise a short/high-DPI display clamps the panel over its card.
         let (room_width, room_height) = match edge {
             DockEdge::Bottom => (screen.right - screen.left, anchor.top - screen.top),
             DockEdge::Left => (screen.right - anchor.right, screen.bottom - screen.top),
@@ -63,15 +124,21 @@ impl Layout {
         let (w, h, gap) = (
             (width * scale).round() as i32,
             (height * scale).round() as i32,
-            (10.0 * scale).round() as i32,
+            (12.0 * scale).round() as i32,
         );
         let (x, y) = match edge {
             DockEdge::Bottom => ((anchor.left + anchor.right - w) / 2, anchor.top - gap - h),
             DockEdge::Left => (anchor.right + gap, (anchor.top + anchor.bottom - h) / 2),
             DockEdge::Right => (anchor.left - gap - w, (anchor.top + anchor.bottom - h) / 2),
         };
-        let x = x.clamp(screen.left + gap, screen.right - gap - w);
-        let y = y.clamp(screen.top + gap, screen.bottom - gap - h);
+        let x = x.clamp(
+            screen.left + gap,
+            (screen.right - gap - w).max(screen.left + gap),
+        );
+        let y = y.clamp(
+            screen.top + gap,
+            (screen.bottom - gap - h).max(screen.top + gap),
+        );
         Some(Self {
             bounds: RECT {
                 left: x,
@@ -85,9 +152,11 @@ impl Layout {
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn forecast_panel_fits_negative_monitors_side_docks_and_scaling() -> Result<(), &'static str> {
         for (w, h) in [(800, 600), (1920, 1080), (3840, 2160)] {
@@ -134,5 +203,45 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn interactive_zones_only_cover_buttons_hours_and_days() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let anchor = RECT {
+            left: 1000,
+            top: 980,
+            right: 1220,
+            bottom: 1030,
+        };
+        let Some(layout) = Layout::new(anchor, screen, DockEdge::Bottom, 1.0, true) else {
+            panic!("layout should exist");
+        };
+        // Static hero card background is NOT a hit target.
+        assert_eq!(layout.hit(POINT { x: 140, y: 110 }, true), None);
+        // Static header title is NOT a hit target.
+        assert_eq!(layout.hit(POINT { x: 40, y: 24 }, true), None);
+        // Header unit pill & settings button ARE hit targets.
+        assert_eq!(
+            layout.hit(POINT { x: 340, y: 24 }, true),
+            Some(Hit::ToggleUnit)
+        );
+        assert_eq!(
+            layout.hit(POINT { x: 382, y: 24 }, true),
+            Some(Hit::OpenSettings)
+        );
+        // Hours & Days remain clickable.
+        assert_eq!(
+            layout.hit(POINT { x: 40, y: 240 }, true),
+            Some(Hit::Hour(0))
+        );
+        assert_eq!(layout.hit(POINT { x: 40, y: 383 }, true), Some(Hit::Day(1)));
+        // Exact zone count: 2 header + 1 prev + 1 next + 6 hours + 5 days = 15 zones.
+        assert_eq!(layout.interactive_zones(true, true, true).len(), 15);
     }
 }

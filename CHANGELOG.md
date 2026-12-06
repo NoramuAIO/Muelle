@@ -34,6 +34,20 @@ copia la sección de la versión que se publica a la release de GitHub.
   `app-usage.json`) in Start search & app listings, and fixed KnownFolder GUID
   (`{GUID}\...`) and `shell:AppsFolder` resolution for launching apps, Run as
   administrator, and creating valid desktop shortcuts (`.lnk`/`.url`/PIDL).
+- Fixed Left/Right side-dock weather card proportions and inward hover scaling,
+  fixed weather forecast popup pointer hit-testing (`WM_SETCURSOR`) and
+  redesigned the forecast panel with frosted cards, `°C`/`°F` quick toggle, and
+  GPU Composition animations.
+- Fixed Always-Visible Dock edge clearance so maximized windows no longer stay
+  covered behind bottom/left/right docks.
+- Redesigned Muelle's Control Center with a compact Bento glass layout, live
+  numeric volume feedback, squircle album art, and open/subpage transitions.
+- Improved Menu Bar auto-hide & Intelligent slide/fade animations, smoothed
+  GPU-interpolated music timeline and wheel-triggered volume HUD slider updates,
+  routed Ethernet clicks to `ms-settings:network-ethernet`, routed top-bar Task
+  View clicks to Muelle's custom Win+Tab overlay when enabled, and added
+  per-item visibility settings for right-side Menu Bar status items
+  (`menuBarRightItems`).
 
 ### Español
 
@@ -62,6 +76,21 @@ copia la sección de la versión que se publica a la release de GitHub.
   Inicio, y corregida la resolución de rutas KnownFolder (`{GUID}\...`) y
   `shell:AppsFolder` al abrir, ejecutar como administrador y crear accesos
   directos en el escritorio.
+- Corregida la proporción y expansión al pasar el cursor de la tarjeta del clima
+  en Docks laterales (izquierda/derecha), corregido el cursor del panel de
+  pronóstico (`WM_SETCURSOR`) y rediseñado el pronóstico con tarjetas
+  translúcidas, selector rápido `°C`/`°F` y animaciones de composición GPU.
+- Corregida la reserva de espacio del Dock Siempre visible para evitar que las
+  ventanas maximizadas queden cubiertas detrás del Dock.
+- Rediseñado el Centro de Control de Muelle con un diseño compacto estilo Bento
+  de vidrio, indicador numérico de volumen en vivo, carátula redondeada y
+  transiciones fluidas.
+- Mejoradas las animaciones de aparición y ocultamiento de la barra superior,
+  suavizada la interpolación GPU de la barra de progreso musical y del control de
+  volumen con la rueda del ratón, enlazado Ethernet a
+  `ms-settings:network-ethernet`, conectado el botón de Vista de tareas de la
+  barra superior al overlay Win+Tab de Muelle y añadidos ajustes por elemento
+  para el lado derecho de la barra (`menuBarRightItems`).
 
 ## [0.1.31]
 

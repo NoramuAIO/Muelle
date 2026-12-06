@@ -17,8 +17,8 @@ pub mod usage;
 pub use detailed::{
     AccessoryWidgetDetailedConfig, AltTabDetailedConfig, CONFIG_SECTION_NAMES,
     CalendarDetailedConfig, ControlCenterDetailedConfig, DetailedConfigs, DockDetailedConfig,
-    MenuBarDetailedConfig, StartContextMenuConfig, StartDetailedConfig, WinTabDetailedConfig,
-    default_configs_dir, save_section,
+    MenuBarDetailedConfig, MenuBarRightItemsConfig, StartContextMenuConfig, StartDetailedConfig,
+    WinTabDetailedConfig, default_configs_dir, save_section,
 };
 pub use usage::{AppUsageEntry, AppUsageStore, default_usage_path, normalize_usage_key};
 
@@ -114,6 +114,8 @@ pub struct Config {
     pub menu_bar_hiding_background: Option<String>,
     /// Customize menu bar background opacity (`0..=100`%) while Automatic or Intelligent hiding is active.
     pub menu_bar_hiding_opacity: Option<u8>,
+    /// Per-item visibility controls for the right-hand status area of the Menu Bar.
+    pub menu_bar_right_items: MenuBarRightItemsConfig,
     /// macOS-style bar across the top with the clock and status items.
     pub menu_bar: bool,
     /// Keep the menu bar off screen until the pointer touches the top edge.
@@ -762,6 +764,7 @@ impl Default for Config {
             menu_bar_keep_windows_below: true,
             menu_bar_hiding_background: None,
             menu_bar_hiding_opacity: None,
+            menu_bar_right_items: MenuBarRightItemsConfig::default(),
             menu_bar: true,
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
@@ -2040,6 +2043,14 @@ mod tests {
         assert_eq!(mirror.menubar.hiding_opacity, Some(55));
         assert!(!mirror.start.pinned_scroll);
         assert_eq!(mirror.start.pinned_max, 42);
+
+        let mut right_custom = sanitized.clone();
+        right_custom.menu_bar_right_items.widgets = false;
+        right_custom.menu_bar_right_items.task_view = false;
+        mirror.sync_from_config(&right_custom);
+        assert!(!mirror.menubar.right_items.widgets);
+        assert!(!mirror.menubar.right_items.task_view);
+        assert!(mirror.menubar.right_items.network);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

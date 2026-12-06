@@ -17,7 +17,7 @@ use crate::gfx::Gfx;
 
 use super::{
     Action, Island, IslandAction, MenuBar, PANEL_GAP, PROGRESS_TIMER, SeekGesture, Span,
-    VOLUME_TIMER, VolumeTrack,
+    VOLUME_HUD_TIMEOUT_MS, VOLUME_HUD_TIMER, VOLUME_TIMER, VolumeTrack,
 };
 
 const VOLUME_WHEEL_UNITS_PER_STEP: i32 = 30;
@@ -141,7 +141,7 @@ impl MenuBar {
             // player popup is visible. No API calls, artwork reads or polling.
             unsafe {
                 self.progress_timer = if ticking {
-                    SetTimer(Some(self.hwnd), PROGRESS_TIMER, 1000, None) != 0
+                    SetTimer(Some(self.hwnd), PROGRESS_TIMER, 250, None) != 0
                 } else {
                     let _ = KillTimer(Some(self.hwnd), PROGRESS_TIMER);
                     false
@@ -294,8 +294,10 @@ impl MenuBar {
             return Ok(());
         };
         self.volume_drag = Some(span);
+        self.volume_hud_open = false;
         // SAFETY: Capture only for a live slider drag, never to activate the bar.
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), VOLUME_HUD_TIMER);
             SetCapture(self.hwnd);
         }
         self.queue_volume(span, y);
@@ -390,6 +392,10 @@ impl MenuBar {
     }
 
     fn set_wheel_volume(&mut self, gfx: &Gfx, percent: u8) -> Result<()> {
+        if self.panel.is_none() && self.status.volume.is_some() {
+            self.volume_hud_open = true;
+            self.open_volume_panel(gfx)?;
+        }
         if let Some(controls) = &mut self.volume_controls {
             controls.paint(gfx, percent)?;
         }
@@ -398,6 +404,17 @@ impl MenuBar {
             volume.level = volume_level(percent);
             if percent > 0 {
                 volume.muted = false;
+            }
+        }
+        if self.volume_hud_open {
+            // SAFETY: Auto-dismisses the scroll-triggered volume HUD after brief idle.
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    VOLUME_HUD_TIMER,
+                    VOLUME_HUD_TIMEOUT_MS,
+                    None,
+                );
             }
         }
         if self.pending_volume == Some(percent) {
@@ -410,6 +427,21 @@ impl MenuBar {
             unsafe {
                 SetTimer(Some(self.hwnd), VOLUME_TIMER, 33, None);
             }
+        }
+        Ok(())
+    }
+
+    pub fn volume_hud_tick(&mut self, gfx: &Gfx) -> Result<()> {
+        // SAFETY: Kills one-shot volume HUD idle timer owned by our live window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), VOLUME_HUD_TIMER);
+        }
+        if !self.volume_hud_open {
+            return Ok(());
+        }
+        self.volume_hud_open = false;
+        if self.volume_drag.is_none() && self.panel == Some(Island::Volume) {
+            self.dismiss_island(gfx)?;
         }
         Ok(())
     }

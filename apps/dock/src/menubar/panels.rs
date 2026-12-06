@@ -466,6 +466,7 @@ impl MenuBar {
             )?;
             value.SetOpacity(0.8)?;
             let mut controls = VolumeControls {
+                compositor: c.clone(),
                 fill,
                 value,
                 geometry,
@@ -580,11 +581,13 @@ impl MenuBar {
         elapsed.SetOpacity(0.6)?;
         total.SetOpacity(0.6)?;
         let mut controls = ProgressControls {
+            compositor: c.clone(),
             fill,
             elapsed,
             total,
             geometry,
             width,
+            filled_w: None,
             elapsed_seconds: None,
             total_seconds: None,
         };

@@ -56,6 +56,22 @@ const baseDetailed = {
     showSeparators: true,
     hidingBackground: null,
     hidingOpacity: null,
+    rightItems: {
+      clock: true,
+      controlCenter: true,
+      privacy: true,
+      search: true,
+      bluetooth: true,
+      network: true,
+      sound: true,
+      battery: true,
+      accessories: true,
+      inputLanguage: true,
+      trayIcons: true,
+      hiddenIcons: true,
+      taskView: true,
+      widgets: true,
+    },
   },
   menubar: {
     heightPx: 28,
@@ -68,6 +84,22 @@ const baseDetailed = {
     keepWindowsBelow: true,
     hidingBackground: null,
     hidingOpacity: null,
+    rightItems: {
+      clock: true,
+      controlCenter: true,
+      privacy: true,
+      search: true,
+      bluetooth: true,
+      network: true,
+      sound: true,
+      battery: true,
+      accessories: true,
+      inputLanguage: true,
+      trayIcons: true,
+      hiddenIcons: true,
+      taskView: true,
+      widgets: true,
+    },
   },
   calendar: {
     widthPx: 344,
@@ -584,7 +616,11 @@ test("a late initial wallpaper read cannot overwrite an explicit successful choi
 test("Bluetooth has no duplicate setting even with an old saved visibility override", () => {
   for (const language of Object.keys(texts)) for (const menuBarBluetooth of [false, true]) {
     const view = fixture("menubar", { language, menuBar: true, menuBarBluetooth });
-    assert.doesNotMatch(renderToStaticMarkup(view.body()), /Bluetooth/i);
+    const body = view.body();
+    const toggles = [...elements(body)].filter((node) => "checked" in node.props && "label" in node.props && /Bluetooth/i.test(node.props.label));
+    assert.equal(toggles.length, 0);
+    const btItems = [...elements(body)].filter((node) => node.type === "input" && node.props.type === "checkbox" && /Bluetooth/i.test(node.props["aria-label"] ?? ""));
+    assert.equal(btItems.length, 1);
   }
 });
 
@@ -594,7 +630,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
       menuBarWidgets: old, menuBarBatteryPercent: old });
     const unmount = await view.mount();
     try {
-      const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
+      const controls = [...elements(view.body())].filter((node) => "checked" in node.props && "label" in node.props);
       assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow,
         texts[language].menuBarKeepWindowsBelow,
         texts[language].menuBarMusic, texts[language].aiUsage,
@@ -1842,5 +1878,22 @@ test("start frequent-apps prioritization toggle saves cleanly", async () => {
     view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { startMenuPrioritizeFrequent: false });
+  } finally { unmount(); }
+});
+
+test("menu bar right-side status item toggles save cleanly in Menu bar settings", async () => {
+  assert.ok(texts.en.menuBarRightItems);
+  const view = fixture("menubar", { menuBar: true });
+  const unmount = await view.mount();
+  try {
+    const taskViewBox = [...elements(view.body())].find(
+      (node) => node.type === "input" && node.props.type === "checkbox" && node.props["aria-label"] === texts.en.menuBarRightItemTaskView,
+    );
+    assert.ok(taskViewBox, "Task View checkbox present");
+    taskViewBox.props.onChange({ target: { checked: false } });
+    view.fire(32);
+    await settle();
+    assert.equal(view.calls.at(-1).menuBarRightItems.taskView, false);
+    assert.equal(view.calls.at(-1).menuBarRightItems.network, true);
   } finally { unmount(); }
 });

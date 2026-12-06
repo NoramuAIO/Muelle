@@ -17,6 +17,7 @@ import {
   type MascotCharacter,
   type IslandStyle,
   type Language,
+  type MenuBarRightItemsConfig,
   type StartContextMenuConfig,
   type StartMenuLayout,
   type StartMenuSize,
@@ -103,6 +104,23 @@ const DEFAULT_START_CONTEXT_MENU: StartContextMenuConfig = {
   pinToDock: true,
   createDesktopShortcut: true,
   uninstall: true,
+};
+
+const DEFAULT_MENUBAR_RIGHT_ITEMS: MenuBarRightItemsConfig = {
+  clock: true,
+  controlCenter: true,
+  privacy: true,
+  search: true,
+  bluetooth: true,
+  network: true,
+  sound: true,
+  battery: true,
+  accessories: true,
+  inputLanguage: true,
+  trayIcons: true,
+  hiddenIcons: true,
+  taskView: true,
+  widgets: true,
 };
 
 function renderHidingColorControl({
@@ -1387,6 +1405,45 @@ export function App() {
                     options={themeChoices}
                     onChange={(accessoryWidgetAppearance) => update({ accessoryWidgetAppearance })}
                   />
+                </SubRow>
+                <SubRow label={t.menuBarRightItems} hint={t.menuBarRightItemsHint} stacked open={config.menuBar}>
+                  <div className="context-menu-grid">
+                    {(
+                      [
+                        ["clock", t.menuBarRightItemClock],
+                        ["controlCenter", t.menuBarRightItemControlCenter],
+                        ["privacy", t.menuBarRightItemPrivacy],
+                        ["search", t.menuBarRightItemSearch],
+                        ["bluetooth", t.menuBarRightItemBluetooth],
+                        ["network", t.menuBarRightItemNetwork],
+                        ["sound", t.menuBarRightItemSound],
+                        ["battery", t.menuBarRightItemBattery],
+                        ["accessories", t.menuBarRightItemAccessories],
+                        ["inputLanguage", t.menuBarRightItemInputLanguage],
+                        ["trayIcons", t.menuBarRightItemTrayIcons],
+                        ["hiddenIcons", t.menuBarRightItemHiddenIcons],
+                        ["taskView", t.menuBarRightItemTaskView],
+                        ["widgets", t.menuBarRightItemWidgets],
+                      ] as const
+                    ).map(([key, itemLabel]) => {
+                      const rightItems = config.menuBarRightItems ?? DEFAULT_MENUBAR_RIGHT_ITEMS;
+                      return (
+                        <label key={key} className="category-app-item">
+                          <input
+                            type="checkbox"
+                            aria-label={itemLabel}
+                            checked={rightItems[key]}
+                            onChange={(event) =>
+                              update({
+                                menuBarRightItems: { ...rightItems, [key]: event.target.checked },
+                              })
+                            }
+                          />
+                          <span>{itemLabel}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </SubRow>
               </Card>
               <Card title={t.notificationCenterTitle}>
