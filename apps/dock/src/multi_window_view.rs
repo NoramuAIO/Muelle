@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use muelle_core::frame::DockEdge;
-use muelle_shell::{system::animations_enabled, tracker};
+use muelle_shell::{
+    system::{accent_color, animations_enabled},
+    tracker,
+};
 use windows::{
     UI::{
         Color,
@@ -54,13 +57,13 @@ const CAPTION_HEIGHT: f32 = 30.0;
 const CAPTION_INSET: f32 = 8.0;
 const PREVIEW_INSET: f32 = 4.0;
 const CLOSE_BUTTON_GAP: f32 = 4.0;
-const MEDIA_GAP: f32 = 8.0;
-const MEDIA_HEIGHT: f32 = 54.0;
-const MEDIA_MIN_WIDTH: f32 = 248.0;
-const MEDIA_MAX_WIDTH: f32 = 340.0;
-const MEDIA_SOLO_WIDTH: f32 = 268.0;
-const MEDIA_BTN_SIZE: f32 = 32.0;
-const MEDIA_BTN_GAP: f32 = 4.0;
+const MEDIA_GAP: f32 = 6.0;
+const MEDIA_HEIGHT: f32 = 48.0;
+const MEDIA_MIN_WIDTH: f32 = 200.0;
+const MEDIA_MAX_WIDTH: f32 = 360.0;
+const MEDIA_SOLO_WIDTH: f32 = 228.0;
+const MEDIA_BTN_SIZE: f32 = 24.0;
+const MEDIA_BTN_GAP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MediaCardStyle {
@@ -74,7 +77,7 @@ impl Default for MediaCardStyle {
         Self {
             width_px: MEDIA_SOLO_WIDTH,
             height_px: MEDIA_HEIGHT,
-            radius_px: 16.0,
+            radius_px: 15.0,
         }
     }
 }
@@ -151,11 +154,11 @@ impl MultiWindowLayout {
                 .ceil() as i32;
             let cards_h = ((2.0 * PADDING + header + CARD_HEIGHT) * scale).ceil() as i32;
             if show_media {
+                let min_w = (MEDIA_MIN_WIDTH.min(media_style.width_px) * scale).ceil() as i32;
+                let max_w =
+                    (media_style.width_px.clamp(280.0, MEDIA_MAX_WIDTH) * scale).ceil() as i32;
                 let media_w = cards_w
-                    .clamp(
-                        (MEDIA_MIN_WIDTH.min(media_style.width_px) * scale).ceil() as i32,
-                        (media_style.width_px.max(MEDIA_MAX_WIDTH) * scale).ceil() as i32,
-                    )
+                    .clamp(min_w, max_w)
                     .min(available.floor() as i32)
                     .max(1);
                 let media_h = (media_style.height_px * scale).ceil() as i32;
@@ -256,7 +259,7 @@ impl MultiWindowLayout {
         let media_buttons = media_rect.map_or([RECT::default(); 3], |mr| {
             let btn = (MEDIA_BTN_SIZE * scale).round() as i32;
             let btn_gap = (MEDIA_BTN_GAP * scale).round() as i32;
-            let pad_right = (10.0 * scale).round() as i32;
+            let pad_right = (8.0 * scale).round() as i32;
             let btn_top = mr.top + ((mr.bottom - mr.top) - btn) / 2;
             let next_left = (mr.right - pad_right - btn).max(mr.left);
             let play_left = (next_left - btn_gap - btn).max(mr.left);
@@ -823,6 +826,40 @@ impl MultiWindowView {
         let c = &gfx.compositor;
         let width = (mr.right - mr.left) as f32;
         let height = (mr.bottom - mr.top) as f32;
+        let radius = (self.media_radius_px * self.scale).min(height * 0.5);
+        let accent = accent_color().unwrap_or(if self.theme.light {
+            [0, 103, 192]
+        } else {
+            [96, 205, 255]
+        });
+        let pill_border = if self.theme.light {
+            Color {
+                A: 26,
+                R: 0,
+                G: 0,
+                B: 0,
+            }
+        } else {
+            Color {
+                A: 34,
+                R: 255,
+                G: 255,
+                B: 255,
+            }
+        };
+        let accent_fill = Color {
+            A: if self.theme.light { 38 } else { 54 },
+            R: accent[0],
+            G: accent[1],
+            B: accent[2],
+        };
+        let accent_border = Color {
+            A: 130,
+            R: accent[0],
+            G: accent[1],
+            B: accent[2],
+        };
+
         let pill = c.CreateContainerVisual()?;
         pill.SetSize(Vector2 {
             X: width,
@@ -840,14 +877,34 @@ impl MultiWindowView {
                 X: width,
                 Y: height,
             },
-            self.media_radius_px * self.scale,
+            radius,
             self.scale,
         )?;
         pill_layers.InsertAtTop(&glass)?;
 
-        let art_side = (34.0 * self.scale).round();
-        let art_x = (10.0 * self.scale).round();
+        // Subtle crisp 1px outer rim for definition against wallpapers and previews.
+        let rim_geom = c.CreateRoundedRectangleGeometry()?;
+        rim_geom.SetOffset(Vector2::new(0.5, 0.5))?;
+        rim_geom.SetSize(Vector2::new(
+            (width - 1.0).max(1.0),
+            (height - 1.0).max(1.0),
+        ))?;
+        rim_geom.SetCornerRadius(Vector2::new(radius, radius))?;
+        let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_geom)?;
+        rim_shape.SetStrokeBrush(&c.CreateColorBrushWithColor(pill_border)?)?;
+        rim_shape.SetStrokeThickness(1.0)?;
+        let rim_visual = c.CreateShapeVisual()?;
+        rim_visual.SetSize(Vector2::new(width, height))?;
+        rim_visual.Shapes()?.Append(&rim_shape)?;
+        pill_layers.InsertAtTop(&rim_visual)?;
+
+        // Compact squircle album artwork framed on the left edge.
+        let art_side = (height - 14.0 * self.scale)
+            .clamp(28.0 * self.scale, 36.0 * self.scale)
+            .round();
+        let art_x = (8.0 * self.scale).round();
         let art_y = ((height - art_side) / 2.0).round();
+        let art_radius = (9.0 * self.scale).min(art_side * 0.5);
         if let Some(artwork) = &session.artwork {
             let art = c.CreateSpriteVisual()?;
             art.SetSize(Vector2 {
@@ -865,8 +922,8 @@ impl MultiWindowView {
                 Y: art_side,
             })?;
             clip_geo.SetCornerRadius(Vector2 {
-                X: art_side / 2.0,
-                Y: art_side / 2.0,
+                X: art_radius,
+                Y: art_radius,
             })?;
             art.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geo)?)?;
             art.SetBrush(&gfx.icon_brush(artwork, art_side as u32)?)?;
@@ -888,27 +945,13 @@ impl MultiWindowView {
                 Y: art_side,
             })?;
             clip_geo.SetCornerRadius(Vector2 {
-                X: art_side / 2.0,
-                Y: art_side / 2.0,
+                X: art_radius,
+                Y: art_radius,
             })?;
             badge.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geo)?)?;
-            badge.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
-                Color {
-                    A: 24,
-                    R: 18,
-                    G: 22,
-                    B: 28,
-                }
-            } else {
-                Color {
-                    A: 28,
-                    R: 255,
-                    G: 255,
-                    B: 255,
-                }
-            })?)?;
+            badge.SetBrush(&c.CreateColorBrushWithColor(accent_fill)?)?;
             pill_layers.InsertAtTop(&badge)?;
-            let note = gfx.glyph_brush(&[('\u{E8D6}', 0.85)], self.scale, ink)?;
+            let note = gfx.glyph_brush(&[('\u{E8D6}', 0.72)], self.scale, ink)?;
             let note_visual = c.CreateSpriteVisual()?;
             note_visual.SetBrush(&note.brush)?;
             note_visual.SetSize(Vector2 {
@@ -920,13 +963,13 @@ impl MultiWindowView {
                 Y: art_y + (art_side - note.height) / 2.0,
                 Z: 0.0,
             })?;
-            note_visual.SetOpacity(0.8)?;
+            note_visual.SetOpacity(0.86)?;
             pill_layers.InsertAtTop(&note_visual)?;
         }
 
-        let text_left = art_x + art_side + 10.0 * self.scale;
+        let text_left = art_x + art_side + 9.0 * self.scale;
         let controls_left = (self.layout.media_buttons[0].left - mr.left) as f32;
-        let text_avail = (controls_left - text_left - 8.0 * self.scale).max(20.0);
+        let text_avail = (controls_left - text_left - 6.0 * self.scale).max(24.0);
         let title_str = if session.title.trim().is_empty() {
             session.name.as_str()
         } else {
@@ -941,7 +984,7 @@ impl MultiWindowView {
         };
         if !title_str.is_empty() {
             let title_brush =
-                gfx.text_brush_fitted(title_str, self.scale, 12.0, true, ink, text_avail)?;
+                gfx.text_brush_fitted(title_str, self.scale, 11.4, true, ink, text_avail)?;
             let title_visual = c.CreateSpriteVisual()?;
             title_visual.SetBrush(&title_brush.brush)?;
             title_visual.SetSize(Vector2 {
@@ -951,7 +994,7 @@ impl MultiWindowView {
             let y = if subtitle_str.is_empty() {
                 (height - title_brush.height) / 2.0
             } else {
-                (height / 2.0 - title_brush.height).max(6.0 * self.scale)
+                (height * 0.5 - title_brush.height - 0.5 * self.scale).max(5.0 * self.scale)
             };
             title_visual.SetOffset(Vector3 {
                 X: text_left,
@@ -962,7 +1005,7 @@ impl MultiWindowView {
         }
         if !subtitle_str.is_empty() {
             let sub_brush =
-                gfx.text_brush_fitted(subtitle_str, self.scale, 10.5, false, ink, text_avail)?;
+                gfx.text_brush_fitted(subtitle_str, self.scale, 9.8, false, ink, text_avail)?;
             let sub_visual = c.CreateSpriteVisual()?;
             sub_visual.SetBrush(&sub_brush.brush)?;
             sub_visual.SetSize(Vector2 {
@@ -971,8 +1014,8 @@ impl MultiWindowView {
             })?;
             sub_visual.SetOffset(Vector3 {
                 X: text_left,
-                Y: (height / 2.0 + 1.0 * self.scale)
-                    .min(height - sub_brush.height - 4.0 * self.scale),
+                Y: (height * 0.5 + 1.0 * self.scale)
+                    .min(height - sub_brush.height - 5.0 * self.scale),
                 Z: 0.0,
             })?;
             sub_visual.SetOpacity(0.68)?;
@@ -1008,29 +1051,18 @@ impl MultiWindowView {
                 Y: bh / 2.0,
             })?;
             if idx == 1 {
-                let circle = c.CreateSpriteVisual()?;
-                circle.SetSize(Vector2 { X: bw, Y: bh })?;
-                circle.SetOffset(Vector3 {
-                    X: bx,
-                    Y: by,
-                    Z: 0.0,
-                })?;
-                circle.SetClip(&c.CreateGeometricClipWithGeometry(&btn_clip)?)?;
-                circle.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
-                    Color {
-                        A: 22,
-                        R: 18,
-                        G: 22,
-                        B: 28,
-                    }
-                } else {
-                    Color {
-                        A: 26,
-                        R: 255,
-                        G: 255,
-                        B: 255,
-                    }
-                })?)?;
+                let circle_geom = c.CreateRoundedRectangleGeometry()?;
+                circle_geom.SetOffset(Vector2::new(0.5, 0.5))?;
+                circle_geom.SetSize(Vector2::new((bw - 1.0).max(1.0), (bh - 1.0).max(1.0)))?;
+                circle_geom.SetCornerRadius(Vector2::new(bw * 0.5, bh * 0.5))?;
+                let circle_shape = c.CreateSpriteShapeWithGeometry(&circle_geom)?;
+                circle_shape.SetFillBrush(&c.CreateColorBrushWithColor(accent_fill)?)?;
+                circle_shape.SetStrokeBrush(&c.CreateColorBrushWithColor(accent_border)?)?;
+                circle_shape.SetStrokeThickness(1.0)?;
+                let circle = c.CreateShapeVisual()?;
+                circle.SetSize(Vector2::new(bw, bh))?;
+                circle.SetOffset(Vector3::new(bx, by, 0.0))?;
+                circle.Shapes()?.Append(&circle_shape)?;
                 pill_layers.InsertAtTop(&circle)?;
             }
             let hover = c.CreateSpriteVisual()?;
@@ -1043,14 +1075,14 @@ impl MultiWindowView {
             hover.SetClip(&c.CreateGeometricClipWithGeometry(&btn_clip)?)?;
             hover.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
                 Color {
-                    A: 34,
+                    A: 30,
                     R: 18,
                     G: 22,
                     B: 28,
                 }
             } else {
                 Color {
-                    A: 42,
+                    A: 38,
                     R: 255,
                     G: 255,
                     B: 255,
@@ -1060,7 +1092,8 @@ impl MultiWindowView {
             pill_layers.InsertAtTop(&hover)?;
             self.media_highlights[idx] = Some(hover);
 
-            let glyph_brush = gfx.glyph_brush(&[(glyph, 0.9)], self.scale, ink)?;
+            let glyph_scale = if idx == 1 { 0.64 } else { 0.66 };
+            let glyph_brush = gfx.glyph_brush(&[(glyph, glyph_scale)], self.scale, ink)?;
             let glyph_visual = c.CreateSpriteVisual()?;
             glyph_visual.SetBrush(&glyph_brush.brush)?;
             glyph_visual.SetSize(Vector2 {
@@ -1072,7 +1105,7 @@ impl MultiWindowView {
                 Y: by + (bh - glyph_brush.height) / 2.0,
                 Z: 0.0,
             })?;
-            glyph_visual.SetOpacity(if enabled { 0.95 } else { 0.30 })?;
+            glyph_visual.SetOpacity(if enabled { 0.94 } else { 0.28 })?;
             pill_layers.InsertAtTop(&glyph_visual)?;
         }
 
@@ -2130,5 +2163,19 @@ mod tests {
             panic!("solo media pill present");
         };
         assert!(solo_media.right > solo_media.left && solo_media.bottom > solo_media.top);
+
+        // Single preview aligns flush in width with the compact media capsule below.
+        let one_win = MultiWindowLayout::with_media(screen, anchor, DockEdge::Bottom, 1.0, 1, true);
+        let Some(one_cards) = one_win.cards_rect else {
+            panic!("single card rect present");
+        };
+        let Some(one_media) = one_win.media_rect else {
+            panic!("single media rect present");
+        };
+        assert_eq!(
+            one_media.right - one_media.left,
+            one_cards.right - one_cards.left
+        );
+        assert_eq!(one_media.bottom - one_media.top, 48);
     }
 }

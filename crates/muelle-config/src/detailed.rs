@@ -126,9 +126,9 @@ impl Default for DockDetailedConfig {
             glass_opacity: 1.0,
             magnification_range_px: 210.0,
             icon_gap_multiplier: 1.0,
-            media_card_width_px: 292.0,
-            media_card_height_px: 86.0,
-            media_card_radius_px: 18.0,
+            media_card_width_px: 228.0,
+            media_card_height_px: 48.0,
+            media_card_radius_px: 15.0,
             show_separators: true,
             hiding_background: None,
             hiding_opacity: None,
@@ -146,9 +146,18 @@ impl DockDetailedConfig {
         self.magnification_range_px =
             finite_or(self.magnification_range_px, 210.0).clamp(80.0, 420.0);
         self.icon_gap_multiplier = finite_or(self.icon_gap_multiplier, 1.0).clamp(0.5, 2.0);
-        self.media_card_width_px = finite_or(self.media_card_width_px, 292.0).clamp(220.0, 460.0);
-        self.media_card_height_px = finite_or(self.media_card_height_px, 86.0).clamp(64.0, 140.0);
-        self.media_card_radius_px = finite_or(self.media_card_radius_px, 18.0).clamp(8.0, 32.0);
+        // Auto-upgrade legacy uncustomized default dimensions so updates apply cleanly.
+        if (self.media_card_width_px - 292.0).abs() < 0.01
+            && (self.media_card_height_px - 86.0).abs() < 0.01
+            && (self.media_card_radius_px - 18.0).abs() < 0.01
+        {
+            self.media_card_width_px = 228.0;
+            self.media_card_height_px = 48.0;
+            self.media_card_radius_px = 15.0;
+        }
+        self.media_card_width_px = finite_or(self.media_card_width_px, 228.0).clamp(180.0, 360.0);
+        self.media_card_height_px = finite_or(self.media_card_height_px, 48.0).clamp(42.0, 96.0);
+        self.media_card_radius_px = finite_or(self.media_card_radius_px, 15.0).clamp(8.0, 28.0);
         self.hiding_background = crate::sanitize_hex_color(self.hiding_background);
         self.hiding_opacity = self.hiding_opacity.map(|v| v.min(100));
         self

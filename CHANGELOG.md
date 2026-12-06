@@ -40,8 +40,10 @@ copia la sección de la versión que se publica a la release de GitHub.
   GPU Composition animations.
 - Fixed Always-Visible Dock edge clearance so maximized windows no longer stay
   covered behind bottom/left/right docks.
-- Redesigned Muelle's Control Center with a compact Bento glass layout, live
-  numeric volume feedback, squircle album art, and open/subpage transitions.
+- Redesigned Muelle's Control Center (`control_center.rs`) and compact Dock
+  hover preview media capsule (`228×48` squircle artwork, hairline rim, accent
+  Play/Pause pill aligned with the preview card) alongside open/subpage
+  animations.
 - Improved Menu Bar auto-hide & Intelligent slide/fade animations, smoothed
   GPU-interpolated music timeline and wheel-triggered volume HUD slider updates,
   routed Ethernet clicks to `ms-settings:network-ethernet`, routed top-bar Task
@@ -83,8 +85,9 @@ copia la sección de la versión que se publica a la release de GitHub.
 - Corregida la reserva de espacio del Dock Siempre visible para evitar que las
   ventanas maximizadas queden cubiertas detrás del Dock.
 - Rediseñado el Centro de Control de Muelle con un diseño compacto estilo Bento
-  de vidrio, indicador numérico de volumen en vivo, carátula redondeada y
-  transiciones fluidas.
+  de vidrio y la cápsula multimedia flotante bajo las vistas previas del Dock
+  (`228×48`, carátula redondeada, borde sutil y botones compactos alineados con
+  la tarjeta).
 - Mejoradas las animaciones de aparición y ocultamiento de la barra superior,
   suavizada la interpolación GPU de la barra de progreso musical y del control de
   volumen con la rueda del ratón, enlazado Ethernet a
