@@ -1,7 +1,8 @@
-use super::Placement;
+use super::{Placement, WidgetAnchor};
 use crate::{
     appearance::Look,
     gfx::{Gfx, Ink, LabelBrush, WeatherGlyph},
+    scene::Theme,
 };
 use anyhow::Result;
 use std::sync::OnceLock;
@@ -57,16 +58,25 @@ impl Key {
     }
     #[cfg(test)]
     pub(crate) fn scaled_bounds(bounds: RECT, scale: f32) -> RECT {
-        Self::scaled_bounds_anchored(bounds, scale, false)
+        Self::scaled_bounds_for_anchor(
+            bounds,
+            scale,
+            muelle_core::frame::DockEdge::Bottom,
+            WidgetAnchor::Center,
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn scaled_bounds_anchored(bounds: RECT, scale: f32, anchor_left: bool) -> RECT {
-        Self::scaled_bounds_for_edge(
+        Self::scaled_bounds_for_anchor(
             bounds,
             scale,
             muelle_core::frame::DockEdge::Bottom,
-            anchor_left,
+            if anchor_left {
+                WidgetAnchor::Start
+            } else {
+                WidgetAnchor::Center
+            },
         )
     }
 
@@ -81,11 +91,11 @@ impl Key {
         }
     }
 
-    pub(crate) fn scaled_bounds_for_edge(
+    pub(crate) fn scaled_bounds_for_anchor(
         bounds: RECT,
         scale: f32,
         edge: muelle_core::frame::DockEdge,
-        anchor_left: bool,
+        anchor: WidgetAnchor,
     ) -> RECT {
         if (scale - 1.0).abs() <= 0.0005 {
             return bounds;
@@ -96,19 +106,21 @@ impl Key {
         let nh = (h * scale).round() as i32;
         let left = match edge {
             muelle_core::frame::DockEdge::Left | muelle_core::frame::DockEdge::Right => {
-                // Keep side-dock pill centered horizontally so its margins stay inside the glass rim.
+                // Keep side-dock pills centered horizontally so margins stay inside the glass rim.
                 bounds.left - (nw - (bounds.right - bounds.left)) / 2
             }
-            muelle_core::frame::DockEdge::Bottom => {
-                if anchor_left {
-                    bounds.left
-                } else {
-                    bounds.left - (nw - (bounds.right - bounds.left)) / 2
-                }
-            }
+            muelle_core::frame::DockEdge::Bottom => match anchor {
+                WidgetAnchor::Start => bounds.left,
+                WidgetAnchor::End => bounds.right - nw,
+                WidgetAnchor::Center => bounds.left - (nw - (bounds.right - bounds.left)) / 2,
+            },
         };
         let top = if edge.is_vertical() {
-            bounds.top
+            match anchor {
+                WidgetAnchor::Start => bounds.top,
+                WidgetAnchor::End => bounds.bottom - nh,
+                WidgetAnchor::Center => bounds.top - (nh - (bounds.bottom - bounds.top)) / 2,
+            }
         } else {
             bounds.top - (nh - (bounds.bottom - bounds.top)) / 2
         };
@@ -120,35 +132,35 @@ impl Key {
         }
     }
 
-    fn hover_bounds(key: Key, scale: f32) -> RECT {
-        let eff = Self::effective_scale(key.placement.edge, scale);
-        let bounds = key.placement.bounds;
-        let mut r = Self::scaled_bounds_for_edge(
-            bounds,
-            eff,
-            key.placement.edge,
-            key.placement.edge == muelle_core::frame::DockEdge::Bottom,
-        );
+    pub(crate) fn hover_bounds_for(placement: Placement, screen: RECT, scale: f32) -> RECT {
+        let eff = Self::effective_scale(placement.edge, scale);
+        let mut r =
+            Self::scaled_bounds_for_anchor(placement.bounds, eff, placement.edge, placement.anchor);
         let sw = r.right - r.left;
         let sh = r.bottom - r.top;
-        if r.right > key.screen.right {
-            r.right = key.screen.right;
-            r.left = (r.right - sw).max(key.screen.left);
+        if r.right > screen.right {
+            r.right = screen.right;
+            r.left = (r.right - sw).max(screen.left);
         }
-        if r.bottom > key.screen.bottom {
-            r.bottom = key.screen.bottom;
-            r.top = (r.bottom - sh).max(key.screen.top);
+        if r.bottom > screen.bottom {
+            r.bottom = screen.bottom;
+            r.top = (r.bottom - sh).max(screen.top);
         }
-        if r.left < key.screen.left {
-            r.left = key.screen.left;
-            r.right = (r.left + sw).min(key.screen.right);
+        if r.left < screen.left {
+            r.left = screen.left;
+            r.right = (r.left + sw).min(screen.right);
         }
-        if r.top < key.screen.top {
-            r.top = key.screen.top;
-            r.bottom = (r.top + sh).min(key.screen.bottom);
+        if r.top < screen.top {
+            r.top = screen.top;
+            r.bottom = (r.top + sh).min(screen.bottom);
         }
         r
     }
+
+    fn hover_bounds(key: Key, scale: f32) -> RECT {
+        Self::hover_bounds_for(key.placement, key.screen, scale)
+    }
+
     pub fn same_surface(self, other: Self) -> bool {
         let a = self.placement.bounds;
         let b = other.placement.bounds;
@@ -156,6 +168,8 @@ impl Key {
             && a.bottom - a.top == b.bottom - b.top
             && self.placement.compact == other.placement.compact
             && self.placement.edge == other.placement.edge
+            && self.placement.anchor == other.placement.anchor
+            && self.placement.standalone == other.placement.standalone
             && self.scale == other.scale
             && self.revision == other.revision
             && self.language == other.language
@@ -396,17 +410,43 @@ mod hover_tests {
             right: 1912,
             bottom: 906,
         };
-        let left_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Left, false);
+        let left_hover = Key::scaled_bounds_for_anchor(
+            vertical,
+            1.06,
+            muelle_core::frame::DockEdge::Left,
+            WidgetAnchor::Start,
+        );
         assert!(left_hover.left <= vertical.left && left_hover.right >= vertical.right);
         assert_eq!(left_hover.top, vertical.top);
         assert!(left_hover.bottom > vertical.bottom);
 
-        let right_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Right, false);
+        let right_hover = Key::scaled_bounds_for_anchor(
+            vertical,
+            1.06,
+            muelle_core::frame::DockEdge::Right,
+            WidgetAnchor::Start,
+        );
         assert!(right_hover.left <= vertical.left && right_hover.right >= vertical.right);
         assert_eq!(right_hover.top, vertical.top);
         assert!(right_hover.bottom > vertical.bottom);
+
+        let end_bottom = Key::scaled_bounds_for_anchor(
+            base,
+            1.08,
+            muelle_core::frame::DockEdge::Bottom,
+            WidgetAnchor::End,
+        );
+        assert_eq!(end_bottom.right, base.right);
+        assert!(end_bottom.left < base.left);
+
+        let end_vert = Key::scaled_bounds_for_anchor(
+            vertical,
+            1.06,
+            muelle_core::frame::DockEdge::Left,
+            WidgetAnchor::End,
+        );
+        assert_eq!(end_vert.bottom, vertical.bottom);
+        assert!(end_vert.top < vertical.top);
     }
 }
 
@@ -465,9 +505,30 @@ fn label(
 
 fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     let r = key.placement.bounds;
-    let (width, height) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let (outer_w, outer_h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let container = gfx.compositor.CreateContainerVisual()?;
+    container.SetSize(Vector2::new(outer_w, outer_h))?;
+    let pad = if key.placement.standalone {
+        (9.0 * key.scale).min(outer_w.min(outer_h) * 0.22)
+    } else {
+        0.0
+    };
+    if key.placement.standalone {
+        let outer_radius = (outer_h.min(outer_w) * 0.5).min(24.0 * key.scale);
+        let pod = Theme::new(key.look).dock_capsule(
+            gfx,
+            Vector2::new(outer_w, outer_h),
+            outer_radius,
+            key.scale,
+            key.placement.edge,
+        )?;
+        container.Children()?.InsertAtTop(&pod)?;
+    }
+    let width = (outer_w - 2.0 * pad).max(1.0);
+    let height = (outer_h - 2.0 * pad).max(1.0);
     let root = gfx.compositor.CreateContainerVisual()?;
     root.SetSize(Vector2::new(width, height))?;
+    root.SetOffset(Vector3::new(pad, pad, 0.0))?;
     let radius = (height.min(width) * 0.28).min(18.0 * key.scale);
     let round = gfx.compositor.CreateRoundedRectangleGeometry()?;
     round.SetSize(Vector2::new(width, height))?;
@@ -594,7 +655,12 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     rim.SetSize(Vector2::new(width, height))?;
     rim.Shapes()?.Append(&rim_shape)?;
     root.Children()?.InsertAtTop(&rim)?;
-    Ok(root)
+    if key.placement.standalone {
+        container.Children()?.InsertAtTop(&root)?;
+        Ok(container)
+    } else {
+        Ok(root)
+    }
 }
 
 fn create(r: RECT) -> Result<HWND> {
@@ -750,6 +816,8 @@ mod tests {
                                     } else {
                                         muelle_core::frame::DockEdge::Bottom
                                     },
+                                    anchor: WidgetAnchor::Start,
+                                    standalone: false,
                                 },
                                 screen: RECT {
                                     left: -33000,
@@ -795,6 +863,8 @@ mod tests {
                                     },
                                     compact,
                                     edge: key.placement.edge,
+                                    anchor: WidgetAnchor::Center,
+                                    standalone: false,
                                 },
                                 ..key
                             };
@@ -881,16 +951,42 @@ mod tests {
             right: 1912,
             bottom: 906,
         };
-        let left_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Left, false);
+        let left_hover = Key::scaled_bounds_for_anchor(
+            vertical,
+            1.06,
+            muelle_core::frame::DockEdge::Left,
+            WidgetAnchor::Start,
+        );
         assert!(left_hover.left <= vertical.left && left_hover.right >= vertical.right);
         assert_eq!(left_hover.top, vertical.top);
         assert!(left_hover.bottom > vertical.bottom);
 
-        let right_hover =
-            Key::scaled_bounds_for_edge(vertical, 1.06, muelle_core::frame::DockEdge::Right, false);
+        let right_hover = Key::scaled_bounds_for_anchor(
+            vertical,
+            1.06,
+            muelle_core::frame::DockEdge::Right,
+            WidgetAnchor::Start,
+        );
         assert!(right_hover.left <= vertical.left && right_hover.right >= vertical.right);
         assert_eq!(right_hover.top, vertical.top);
         assert!(right_hover.bottom > vertical.bottom);
+
+        let end_bottom = Key::scaled_bounds_for_anchor(
+            base,
+            1.08,
+            muelle_core::frame::DockEdge::Bottom,
+            WidgetAnchor::End,
+        );
+        assert_eq!(end_bottom.right, base.right);
+        assert!(end_bottom.left < base.left);
+
+        let end_vert = Key::scaled_bounds_for_anchor(
+            vertical,
+            1.06,
+            muelle_core::frame::DockEdge::Left,
+            WidgetAnchor::End,
+        );
+        assert_eq!(end_vert.bottom, vertical.bottom);
+        assert!(end_vert.top < vertical.top);
     }
 }

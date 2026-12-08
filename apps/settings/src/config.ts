@@ -23,6 +23,7 @@ export type MascotCharacter =
   | "girl"
   | "santa";
 export type DockPosition = "left" | "bottom" | "right";
+export type DockWidgetPosition = "farLeft" | "dockLeft" | "dockRight" | "farRight";
 export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
@@ -83,6 +84,9 @@ export interface DockDetailedConfig {
   hidingOpacity: number | null;
   syncTaskbarPins: boolean;
   hideSystemHosts: boolean;
+  weatherPosition: DockWidgetPosition;
+  showClock: boolean;
+  clockPosition: DockWidgetPosition;
   rightItems: MenuBarRightItemsConfig;
 }
 export interface MenuBarDetailedConfig {
@@ -307,6 +311,9 @@ export interface Config {
   menuBarClockTarget: string | null;
   accessoryBattery: boolean;
   weather?: boolean;
+  weatherPosition?: DockWidgetPosition;
+  dockClock?: boolean;
+  dockClockPosition?: DockWidgetPosition;
   weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;
   weatherAutoCity?: WeatherCity | null;

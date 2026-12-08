@@ -141,4 +141,12 @@ pub(super) const TEXT: Strings = Strings {
     hidden_icons_title: "隐藏的图标",
     hidden_icons_empty: "没有隐藏的托盘图标",
     hidden_icons_native: "系统托盘",
+    dock_pos_far_left: "最左侧（屏幕角落）",
+    dock_pos_left: "程序坞左侧",
+    dock_pos_right: "程序坞右侧",
+    dock_pos_far_right: "最右侧（屏幕角落）",
+    dock_clock_title: "程序坞时钟",
+    dock_clock_hide: "从程序坞隐藏时钟",
+    dock_clock_show: "在程序坞显示时钟",
+    dock_clock_settings: "时钟与程序坞设置…",
 };

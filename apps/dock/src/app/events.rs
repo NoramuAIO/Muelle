@@ -932,6 +932,12 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_TIMER if w.0 == super::weather::TIMER => {
             with_app("actualización del clima", App::weather_tick)
         }
+        super::clock_widget::EVENT => with_app_then("reloj del dock", |app| {
+            app.dock_clock_event(HWND(l.0 as *mut _), w.0)
+        }),
+        WM_TIMER if w.0 == super::clock_widget::TIMER => {
+            with_app("actualización de reloj del dock", App::dock_clock_tick)
+        }
         crate::notification_center::POPUP_EVENT => {
             with_app_then("centro de notificaciones", |app| {
                 app.notification_center_event(HWND(w.0 as *mut _), l.0)
@@ -1004,6 +1010,7 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("pausar mascota", |app| {
                 app.companion_locked(true);
                 app.weather_locked(true);
+                app.dock_clock_locked(true);
                 Ok(())
             });
         }
@@ -1011,7 +1018,9 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("desbloqueo", |app| {
                 app.companion_locked(false);
                 app.weather_locked(false);
+                app.dock_clock_locked(false);
                 app.weather_resumed()?;
+                app.dock_clock_resumed()?;
                 app.arm_welcome();
                 Ok(())
             });
@@ -1073,11 +1082,15 @@ pub(super) unsafe extern "system" fn wndproc(
         TASKBAR_TAKEN => with_app("reserva de espacio", |app| {
             app.taskbar_taken(w.0 != 0, l.0 != 0)
         }),
-        0x001E => with_app("horario del clima", App::weather_resumed), // WM_TIMECHANGE
+        0x001E => with_app("horario del clima y reloj", |app| {
+            app.weather_resumed()?;
+            app.dock_clock_resumed()
+        }), // WM_TIMECHANGE
         WM_POWERBROADCAST if w.0 == 4 => {
             // PBT_APMSUSPEND
-            with_app("suspender clima", |app| {
+            with_app("suspender clima y reloj", |app| {
                 app.weather_suspended(true);
+                app.dock_clock_suspended(true);
                 Ok(())
             });
         }
@@ -1085,7 +1098,9 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("reanudar reserva de espacio", |app| {
                 app.taskbar_attempts = 0;
                 app.weather_suspended(false);
+                app.dock_clock_suspended(false);
                 app.weather_resumed()?;
+                app.dock_clock_resumed()?;
                 // Asleep was a pause; awake may be the first time today.
                 app.suspend_companion();
                 app.sync_companion();

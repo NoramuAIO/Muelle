@@ -147,6 +147,9 @@ impl App {
         if let Some(card) = &self.weather.card {
             card.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(card) = &self.dock_clock.card {
+            card.refresh_backdrops(&self.gfx)?;
+        }
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
@@ -219,6 +222,9 @@ impl App {
             max_scale: self.config.max_scale(),
             indicators: self.config.show_indicators,
             weather: self.config.weather,
+            weather_pos: self.config.weather_position,
+            dock_clock: self.config.dock_clock,
+            dock_clock_pos: self.config.dock_clock_position,
             corner_radius_bits: self.detailed.dock.corner_radius_px.to_bits(),
             glass_opacity_bits: self.detailed.dock.glass_opacity.to_bits(),
             hiding_bg: self
@@ -287,43 +293,59 @@ impl App {
             screen_width
         };
         let kinds: Vec<ItemKind> = key.entries.iter().map(|entry| entry.kind).collect();
+        let spec = crate::dock_widgets::WidgetsSpec {
+            weather: key.weather,
+            weather_pos: key.weather_pos,
+            clock: key.dock_clock,
+            clock_pos: key.dock_clock_pos,
+        };
         let make_layout = |metrics: &Metrics| {
             let mut dock = layout(&kinds, metrics);
-            if key.weather {
-                crate::weather::reserve(&mut dock, metrics, edge);
-            }
+            crate::dock_widgets::reserve_dock_widgets(spec, &mut dock, metrics, edge);
             dock
         };
         let mut dock = make_layout(&metrics);
-        let available = (length_room - 2.0 * px(FLOAT_MARGIN)).max(1.0);
-        // Reserve full hover magnification + weather expansion along EVERY edge (including Bottom
-        // on narrow vertical/portrait monitors) so hovering never overflows screen bounds.
+        let margin = px(key.edge_gap as f32);
+        let corner_margin = margin.max(px(FLOAT_MARGIN));
         let mag_factor = (self.detailed.dock.magnification_range_px / 210.0).clamp(0.35, 2.0);
         let weather_cap = if edge.is_vertical() { 1.06 } else { 1.08 };
+        let corners_for = |m: &Metrics| {
+            crate::dock_widgets::corner_clearances(spec, m, edge, corner_margin, weather_cap)
+        };
+        let (mut far_left_clear, mut far_right_clear) = corners_for(&metrics);
+        // Reserve full hover magnification + widget expansion along EVERY edge (including Bottom
+        // on narrow vertical/portrait monitors) and leave room for corner capsules cleanly.
         let spread_for = |m: &Metrics| -> f32 {
             let mag = Magnifier {
                 range: RANGE_IN_ICONS * mag_factor * (m.icon + m.gap),
                 max_scale,
             }
             .max_growth();
-            let weather_extra = if key.weather {
-                crate::weather::extra_length(m.icon, edge, weather_cap) * 2.0
+            let side_growth_extra = crate::weather::extra_length(m.icon, edge, weather_cap)
+                + crate::weather::clock_extra_length(m.icon, edge, weather_cap);
+            mag.max(if spec.has_in_dock() {
+                side_growth_extra * 2.0
             } else {
                 0.0
-            };
-            mag.max(weather_extra)
+            })
         };
         for _ in 0..4 {
             let spread = spread_for(&metrics);
-            if dock.width + spread <= available || metrics.icon <= 14.0 * scale {
+            let avail =
+                (length_room - far_left_clear - far_right_clear - 2.0 * px(FLOAT_MARGIN)).max(1.0);
+            if dock.width + spread <= avail || metrics.icon <= 14.0 * scale {
                 break;
             }
-            let ratio = (available / (dock.width + spread)).clamp(0.35, 0.999);
+            let ratio = (avail / (dock.width + spread)).clamp(0.35, 0.999);
             metrics = metrics.scaled(ratio);
             dock = make_layout(&metrics);
+            (far_left_clear, far_right_clear) = corners_for(&metrics);
         }
         dock.width = dock.width.round();
-        if !key.weather {
+        let has_dock_right = (spec.weather
+            && spec.weather_pos == muelle_config::DockWidgetPosition::DockRight)
+            || (spec.clock && spec.clock_pos == muelle_config::DockWidgetPosition::DockRight);
+        if !has_dock_right {
             dock.elastic_width = dock.width;
         }
         dock.height = dock.height.round();
@@ -341,23 +363,42 @@ impl App {
             max_scale,
         };
 
-        let side_growth = (magnifier.max_growth() / 2.0).ceil().max(if key.weather {
-            crate::weather::extra_length(metrics.icon, edge, 1.08).ceil()
-        } else {
-            0.0
-        });
+        let side_growth = (magnifier.max_growth() / 2.0)
+            .ceil()
+            .max(if spec.has_in_dock() {
+                (crate::weather::extra_length(metrics.icon, edge, weather_cap)
+                    + crate::weather::clock_extra_length(metrics.icon, edge, weather_cap))
+                .ceil()
+            } else {
+                0.0
+            });
         let rise = (metrics.icon * (max_scale - 1.0)).ceil();
 
         // Position relative to the screen, not the work area; the work area
         // already excludes the strip reserved by the dock.
-        let margin = px(key.edge_gap as f32);
-        let (dock_x, dock_y) = dock_origin(
+        let (mut dock_x, mut dock_y) = dock_origin(
             screen,
             edge,
             key.top_inset,
             (dock.width, dock.height),
             margin,
         );
+        if far_left_clear > 0.0 || far_right_clear > 0.0 {
+            let fitted = crate::dock_widgets::fit_dock_along(
+                span_start,
+                length_room,
+                dock.width,
+                side_growth,
+                side_growth,
+                far_left_clear,
+                far_right_clear,
+            );
+            if edge.is_vertical() {
+                dock_y = fitted;
+            } else {
+                dock_x = fitted;
+            }
+        }
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
         // A hidden dock leaves the whole screen to maximized windows.
         let strip = if self.config.hides_automatically() {
@@ -557,6 +598,7 @@ impl App {
             },
             slide_distance: dock.height + margin + room,
             weather_place: None,
+            clock_place: None,
             layout: dock,
         };
         self.stage = Some(stage);
@@ -619,6 +661,9 @@ impl App {
         if let Some(card) = &self.weather.card {
             card.raise();
         }
+        if let Some(card) = &self.dock_clock.card {
+            card.raise();
+        }
         Ok(())
     }
 
@@ -641,6 +686,7 @@ impl App {
         self.sync_companion();
         let Some(stage) = &mut self.stage else {
             self.sync_weather();
+            self.sync_dock_clock();
             return Ok(());
         };
         let mut state = magnify(
@@ -733,32 +779,63 @@ impl App {
             && stage.reorder.is_none()
             && drag.is_none();
         let slide = self.slide.value * stage.slide_distance;
+        let cap = if stage.frame.edge.is_vertical() {
+            1.06
+        } else {
+            1.08
+        };
         let weather_scale = if self.config.weather {
-            self.weather.hover_zoom.value.clamp(
-                1.0,
-                if stage.frame.edge.is_vertical() {
-                    1.06
-                } else {
-                    1.08
-                },
-            )
+            self.weather.hover_zoom.value.clamp(1.0, cap)
         } else {
             1.0
         };
-        let extra_weather = if self.config.weather {
-            crate::weather::extra_length(stage.icon, stage.frame.edge, weather_scale)
+        let clock_scale = if self.config.dock_clock {
+            self.dock_clock.hover_zoom.value.clamp(1.0, cap)
         } else {
-            0.0
+            1.0
         };
-        let rest_right = state.right;
-        state.right += extra_weather;
-        stage.weather_place = stage
-            .key
-            .weather
-            .then(|| {
-                crate::weather::place(stage.frame, &stage.layout, stage.icon, rest_right, slide)
-            })
-            .flatten();
+        let spec = crate::dock_widgets::WidgetsSpec {
+            weather: stage.key.weather,
+            weather_pos: stage.key.weather_pos,
+            clock: stage.key.dock_clock,
+            clock_pos: stage.key.dock_clock_pos,
+        };
+        let (span_start, span_end, dock_origin_along) = if stage.frame.edge.is_vertical() {
+            (
+                (stage.key.screen.top + stage.key.top_inset) as f32,
+                stage.key.screen.bottom as f32,
+                stage.frame.origin.1,
+            )
+        } else {
+            (
+                stage.key.screen.left as f32,
+                stage.key.screen.right as f32,
+                stage.frame.origin.0,
+            )
+        };
+        let corner_margin = (stage.key.edge_gap as f32 * stage.scale)
+            .round()
+            .max((FLOAT_MARGIN * stage.scale).round());
+        let placed = crate::dock_widgets::place_widgets(&crate::dock_widgets::PlaceInput {
+            spec,
+            frame: stage.frame,
+            dock_height: stage.layout.height,
+            icon: stage.icon,
+            gap: stage.gap,
+            rest_left: state.left,
+            rest_right: state.right,
+            span_start,
+            span_end,
+            dock_origin_along,
+            corner_margin,
+            slide,
+            weather_scale,
+            clock_scale,
+        });
+        state.left -= placed.extra_left;
+        state.right += placed.extra_right;
+        stage.weather_place = placed.weather;
+        stage.clock_place = placed.clock;
         stage.scene.apply(&Frame {
             state: &state,
             hovered: self.hovered.filter(|&index| {
@@ -793,6 +870,7 @@ impl App {
             }
         }
         self.sync_weather();
+        self.sync_dock_clock();
         Ok(())
     }
 }

@@ -57,6 +57,18 @@ fn disable_weather(path: &std::path::Path) -> Result<()> {
     )?;
     Ok(())
 }
+
+fn save_weather_position(
+    path: &std::path::Path,
+    pos: muelle_config::DockWidgetPosition,
+) -> Result<()> {
+    let val = serde_json::to_value(pos)?;
+    muelle_config::update_preferences(
+        path,
+        serde_json::Map::from_iter([("weatherPosition".to_owned(), val)]),
+    )?;
+    Ok(())
+}
 type Mailbox = Arc<Mutex<Option<(Ticket, std::result::Result<Forecast, muelle_weather::Error>)>>>;
 struct Pending {
     ticket: Ticket,
@@ -686,6 +698,8 @@ impl App {
                 text.condition(cache.forecast.current.condition)
             )));
         }
+        items.extend([MenuItem::Separator]);
+        crate::dock_widgets::append_position_menu_items(&mut items, self.config.weather_position);
         items.extend([
             MenuItem::Separator,
             MenuItem::action(SETTINGS, text.settings),
@@ -704,6 +718,17 @@ impl App {
         })))
     }
     pub(super) fn weather_command(&mut self, command: u32) -> Result<Option<Outside>> {
+        if let Some(pos) = crate::dock_widgets::position_from_command(command) {
+            if pos != self.config.weather_position {
+                save_weather_position(&muelle_config::default_path(), pos)?;
+                self.config.weather_position = pos;
+                self.detailed.dock.weather_position = pos;
+                self.refresh_dock()?;
+                self.place_windows()?;
+                self.render()?;
+            }
+            return Ok(None);
+        }
         Ok(match command {
             SOURCE => Some(Outside::Open(muelle_weather::ATTRIBUTION_URL.into())),
             MET_SOURCE => Some(Outside::Open(muelle_weather::MET_ATTRIBUTION_URL.into())),

@@ -141,4 +141,12 @@ pub(super) const TEXT: Strings = Strings {
     hidden_icons_title: "Скрытые значки",
     hidden_icons_empty: "Нет скрытых значков",
     hidden_icons_native: "Системный лоток",
+    dock_pos_far_left: "Крайний левый (угол экрана)",
+    dock_pos_left: "Слева от Dock",
+    dock_pos_right: "Справа от Dock",
+    dock_pos_far_right: "Крайний правый (угол экрана)",
+    dock_clock_title: "Часы в Dock",
+    dock_clock_hide: "Скрыть часы из Dock",
+    dock_clock_show: "Показывать часы в Dock",
+    dock_clock_settings: "Настройки часов и Dock…",
 };

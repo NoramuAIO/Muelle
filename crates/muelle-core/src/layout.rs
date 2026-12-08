@@ -55,11 +55,42 @@ pub struct Slot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub width: f32,
+    /// Start of the elastic app strip. A fixed leading widget adds spacing here
+    /// without changing icon magnification symmetry.
+    pub elastic_start: f32,
     /// End of the elastic app strip. A fixed trailing widget adds to `width`
     /// without stretching its own space during icon magnification.
     pub elastic_width: f32,
     pub height: f32,
     pub slots: Vec<Slot>,
+}
+
+impl Layout {
+    /// Reserves fixed non-magnifying space at the leading end of the Dock
+    /// (for widgets placed on `DockLeft`), shifting icon slots rightward cleanly.
+    pub fn reserve_leading(&mut self, widget_width: f32, metrics: &Metrics) {
+        if widget_width <= 0.0 || !widget_width.is_finite() {
+            return;
+        }
+        let has_content = !self.slots.is_empty() || self.width > 2.0 * metrics.padding;
+        let extra = widget_width + if has_content { metrics.gap } else { 0.0 };
+        for slot in &mut self.slots {
+            slot.rect.x += extra;
+        }
+        self.elastic_start += extra;
+        self.elastic_width += extra;
+        self.width += extra;
+    }
+
+    /// Reserves fixed non-magnifying space at the trailing end of the Dock
+    /// (for widgets placed on `DockRight`), without moving `elastic_width`.
+    pub fn reserve_trailing(&mut self, widget_width: f32, metrics: &Metrics) {
+        if widget_width <= 0.0 || !widget_width.is_finite() {
+            return;
+        }
+        let has_content = !self.slots.is_empty() || self.elastic_start > 0.0;
+        self.width += widget_width + if has_content { metrics.gap } else { 0.0 };
+    }
 }
 
 /// ```
@@ -99,6 +130,7 @@ pub fn layout(items: &[ItemKind], metrics: &Metrics) -> Layout {
     let content_end = if slots.is_empty() { x } else { x - m.gap };
     Layout {
         width: content_end + m.padding,
+        elastic_start: 0.0,
         elastic_width: content_end + m.padding,
         height: m.icon + 2.0 * m.padding,
         slots,
@@ -159,5 +191,20 @@ mod tests {
     #[test]
     fn scaled_should_keep_separator_at_least_one_pixel() {
         assert_eq!(M.scaled(0.5).separator_width, 1.0);
+    }
+
+    #[test]
+    fn reserve_leading_and_trailing_shift_slots_without_collapsing_empty_docks() {
+        let mut both = layout(&[ItemKind::Icon; 2], &M);
+        both.reserve_leading(100.0, &M);
+        both.reserve_trailing(200.0, &M);
+        assert_eq!(both.slots[0].rect.x, M.padding + 100.0 + M.gap);
+        assert_eq!(both.elastic_start, 100.0 + M.gap);
+        assert!(both.width > both.elastic_width);
+
+        let mut empty_pair = layout(&[], &M);
+        empty_pair.reserve_leading(100.0, &M);
+        empty_pair.reserve_trailing(120.0, &M);
+        assert_eq!(empty_pair.width, 2.0 * M.padding + 100.0 + M.gap + 120.0);
     }
 }

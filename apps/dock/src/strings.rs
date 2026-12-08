@@ -138,6 +138,14 @@ pub struct Strings {
     pub hidden_icons_title: &'static str,
     pub hidden_icons_empty: &'static str,
     pub hidden_icons_native: &'static str,
+    pub dock_pos_far_left: &'static str,
+    pub dock_pos_left: &'static str,
+    pub dock_pos_right: &'static str,
+    pub dock_pos_far_right: &'static str,
+    pub dock_clock_title: &'static str,
+    pub dock_clock_hide: &'static str,
+    pub dock_clock_show: &'static str,
+    pub dock_clock_settings: &'static str,
 }
 
 /// 0 = not chosen yet (follow Windows). Nonzero values identify static catalogs.

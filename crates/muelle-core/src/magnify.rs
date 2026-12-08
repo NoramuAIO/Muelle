@@ -74,7 +74,10 @@ pub fn magnify(layout: &Layout, cursor: f32, amount: f32, magnifier: &Magnifier)
     let range = magnifier.range.max(f32::EPSILON);
     let shift_of = |x: f32| strength * range * falloff_integral((x - cursor) / range);
 
-    let (shift_left, shift_right) = (shift_of(0.0), shift_of(layout.elastic_width));
+    let (shift_left, shift_right) = (
+        shift_of(layout.elastic_start),
+        shift_of(layout.elastic_width),
+    );
     let centering = -(shift_left + shift_right) / 2.0;
 
     let rects = layout
@@ -214,5 +217,47 @@ mod tests {
         let result = magnify(&rest, 0.0, 0.0, &MAGNIFIER);
         let on_line = center(&result.rects[1]);
         assert_eq!(result.icon_at(&rest, on_line, 0.0), None);
+    }
+
+    #[test]
+    fn magnify_should_leave_leading_and_trailing_fixed_regions_intact() {
+        let base = dock(8);
+        let mut combined = base.clone();
+        combined.reserve_leading(120.0, &M);
+        combined.reserve_trailing(200.0, &M);
+        let lead_reserved = combined.elastic_start;
+        let trail_reserved = combined.width - combined.elastic_width;
+        let lead_card_right = M.padding + 120.0;
+        let trail_card_left = M.padding + 200.0;
+
+        for cursor in (0..=combined.width as usize).step_by(9) {
+            let c = cursor as f32;
+            let state = magnify(&combined, c, 1.0, &MAGNIFIER);
+            let base_state = magnify(&base, c - lead_reserved, 1.0, &MAGNIFIER);
+            let combined_gain = (state.right - state.left) - combined.width;
+            let base_gain = (base_state.right - base_state.left) - base.width;
+            assert!(
+                (combined_gain - base_gain).abs() < 1e-3,
+                "reserved zones changed total elastic growth at cursor={c}: {combined_gain} vs {base_gain}"
+            );
+            assert!(
+                ((state.right - state.left) - (combined.width + base_gain)).abs() < 1e-3
+                    && (combined.width - combined.elastic_width - trail_reserved).abs() < 1e-3
+            );
+            let first_icon = state.rects[0];
+            assert!(
+                first_icon.x > state.left + lead_card_right,
+                "first icon ({}) overlapped leading fixed widget ({} + {lead_card_right}) at cursor={c}",
+                first_icon.x,
+                state.left
+            );
+            let last_icon = state.rects[7];
+            assert!(
+                last_icon.x + last_icon.width < state.right - trail_card_left,
+                "last icon ({}) overlapped trailing fixed widget ({} - {trail_card_left}) at cursor={c}",
+                last_icon.x + last_icon.width,
+                state.right
+            );
+        }
     }
 }

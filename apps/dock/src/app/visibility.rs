@@ -112,6 +112,7 @@ impl App {
             && !self.start_hidden
             && (self.mascot.is_some()
                 || self.weather_holds_open()
+                || self.dock_clock_holds_open()
                 || self.menu_open
                 || self.press.is_some()
                 || self.drag_over

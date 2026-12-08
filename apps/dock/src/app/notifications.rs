@@ -56,6 +56,48 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn open_notification_center_from_dock(&mut self) -> Result<Option<Outside>> {
+        if self.config.menu_bar_notification_center
+            && let Some(mon) = muelle_shell::system::primary_monitor()
+        {
+            if self.notif_center.take().is_some() {
+                return Ok(None);
+            }
+            self.dismiss_floating_panels(false);
+            self.focus_timer
+                .set_default_minutes(self.detailed.calendar.focus_default_minutes);
+            let bar_bounds = self.menubar.as_ref().map_or(
+                RECT {
+                    left: mon.screen.left,
+                    top: mon.screen.top,
+                    right: mon.screen.right,
+                    bottom: mon.screen.top + 8,
+                },
+                |bar| bar.bounds(),
+            );
+            let center = NotificationCenter::open(
+                &self.gfx,
+                mon.screen,
+                bar_bounds,
+                mon.scale,
+                crate::appearance::notification_center(),
+                self.center_config(),
+                &self.notif_state,
+                &self.focus_timer,
+            )?;
+            self.notif_center = Some(center);
+            return Ok(None);
+        }
+        let target = self
+            .config
+            .menu_bar_clock_target
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("ms-settings:dateandtime")
+            .to_owned();
+        Ok(Some(Outside::Open(target)))
+    }
+
     pub(super) fn sync_notification_center(&mut self) -> Result<()> {
         if !self.config.menu_bar || !self.config.menu_bar_notification_center {
             self.notif_center = None;

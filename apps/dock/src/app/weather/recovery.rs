@@ -139,6 +139,8 @@ mod tests {
                     bounds: anchor,
                     compact: false,
                     edge: muelle_core::frame::DockEdge::Bottom,
+                    anchor: crate::weather::WidgetAnchor::Start,
+                    standalone: false,
                 },
                 screen,
                 look,

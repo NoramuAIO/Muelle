@@ -1901,13 +1901,17 @@ test("menu bar right-side status item toggles save cleanly in Menu bar settings"
 
 test("weather city input shows saved city, and dock pin sync, custom toasts, direct uninstall, and built-in category toggles save cleanly", async () => {
   const savedCity = { label: "Izmir, İzmir Province, Republic of Türkiye", latitudeE2: 3842, longitudeE2: 2714 };
-  const weatherView = fixture("weather", { weather: true, weatherLocationMode: "city", weatherCity: savedCity });
+  const weatherView = fixture("weather", { weather: true, weatherLocationMode: "city", weatherCity: savedCity, weatherPosition: "dockRight" });
   const unmountWeather = await weatherView.mount();
   try {
     const cityInput = [...elements(weatherView.body())].find(
       (node) => node.type === "input" && node.props["aria-label"] === texts.en.weatherCity,
     );
     assert.equal(cityInput?.props?.value, savedCity.label);
+    weatherView.change(texts.en.weatherPosition, "farLeft");
+    weatherView.fire(32);
+    await settle();
+    assert.deepEqual(weatherView.calls.at(-1), { weatherPosition: "farLeft" });
   } finally { unmountWeather(); }
 
   const dockView = fixture("dock", {
@@ -1916,9 +1920,20 @@ test("weather city input shows saved city, and dock pin sync, custom toasts, dir
     startMenuDirectUninstall: false,
     dockSyncTaskbarPins: false,
     dockHideSystemHosts: true,
+    dockClock: true,
+    dockClockPosition: "dockRight",
   });
   const unmountDock = await dockView.mount();
   try {
+    dockView.change(texts.en.dockClockPosition, "dockLeft");
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockClockPosition: "dockLeft" });
+
+    dockView.change(texts.en.dockClock, false);
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { dockClock: false });
     dockView.change(texts.en.dockSyncTaskbarPins, true);
     dockView.fire(32);
     await settle();

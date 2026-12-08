@@ -141,4 +141,12 @@ pub(super) const TEXT: Strings = Strings {
     hidden_icons_title: "লুকানো আইকন",
     hidden_icons_empty: "কোনো লুকানো ট্রে আইকন নেই",
     hidden_icons_native: "সিস্টেম ট্রে",
+    dock_pos_far_left: "সর্ববামে (স্ক্রিন কোণ)",
+    dock_pos_left: "ডকের বামে",
+    dock_pos_right: "ডকের ডানে",
+    dock_pos_far_right: "সর্বডানে (স্ক্রিন কোণ)",
+    dock_clock_title: "ডক ঘড়ি",
+    dock_clock_hide: "ডক থেকে ঘড়ি লুকান",
+    dock_clock_show: "ডকে ঘড়ি দেখান",
+    dock_clock_settings: "ঘড়ি ও ডক সেটিংস…",
 };

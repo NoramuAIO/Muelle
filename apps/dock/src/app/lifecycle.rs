@@ -341,6 +341,7 @@ pub fn run() -> Result<()> {
             mascot: None,
             companion: super::companion::State::default(),
             weather: super::weather::State::default(),
+            dock_clock: super::clock_widget::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,
@@ -622,6 +623,7 @@ impl App {
         self.amount.step(dt);
         self.slide.step(dt);
         self.weather.hover_zoom.step(dt);
+        self.dock_clock.hover_zoom.step(dt);
         if self.pointed && !self.hovering {
             self.pointed_cursor.step(dt);
             self.cursor = self.pointed_cursor.value;
@@ -735,6 +737,7 @@ impl App {
         !self.amount.is_settled()
             || !self.slide.is_settled()
             || !self.weather.hover_zoom.is_settled()
+            || !self.dock_clock.hover_zoom.is_settled()
             || (self.pointed && !self.pointed_cursor.is_settled())
             || self.focus_switch.is_some()
             || self

@@ -12,6 +12,7 @@ import {
   type DockDensity,
   type DockAutoHideSpeed,
   type DockHidingMode,
+  type DockWidgetPosition,
   type GenieSpeed,
   type InstalledApp,
   type MascotCharacter,
@@ -895,6 +896,28 @@ export function App() {
               <div id="weather-settings">
                 <WeatherSettings config={config} texts={t} onChange={update} />
               </div>
+              <Card title={t.dockClockTitle}>
+                <Row icon={<SettingIcon name="clock" />} label={t.dockClock} hint={t.dockClockHint}>
+                  <Toggle
+                    label={t.dockClock}
+                    checked={config.dockClock ?? true}
+                    onChange={(dockClock) => update({ dockClock })}
+                  />
+                </Row>
+                <SubRow label={t.dockClockPosition} open={config.dockClock ?? true}>
+                  <Select<DockWidgetPosition>
+                    label={t.dockClockPosition}
+                    value={config.dockClockPosition ?? "dockRight"}
+                    onChange={(dockClockPosition) => update({ dockClockPosition })}
+                    options={[
+                      { value: "farLeft", label: t.dockPosFarLeft },
+                      { value: "dockLeft", label: t.dockPosDockLeft },
+                      { value: "dockRight", label: t.dockPosDockRight },
+                      { value: "farRight", label: t.dockPosFarRight },
+                    ]}
+                  />
+                </SubRow>
+              </Card>
               <Card>
                 <FeatureTiles
                   label={t.dockItems}

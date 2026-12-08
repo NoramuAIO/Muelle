@@ -349,30 +349,38 @@ pub fn battery() -> Option<Battery> {
         })
 }
 
-/// Current date and time in the regional format of the user, e.g. "vie 13 nov  19:42".
+/// Formats the current local date and time in the user's Windows regional locale.
+/// Returns `(date_full, date_short, time)` e.g. `("Sal 8 Ara", "8 Ara", "12:38")`.
 #[must_use]
-pub fn clock_text() -> String {
+pub fn clock_parts() -> (String, String, String) {
     use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
-    let mut date = [0u16; 64];
-    let mut time = [0u16; 32];
-    // SAFETY: The buffers live for the calls, which return the length written
-    // including the terminator (0 on failure).
-    let (date_len, time_len) = unsafe {
-        (
+    let fmt_date = |pattern| -> String {
+        let mut buf = [0u16; 64];
+        // SAFETY: Valid bounded buffer passed to GetDateFormatEx.
+        let len = unsafe {
             GetDateFormatEx(
                 None,
                 Default::default(),
                 None,
-                w!("ddd d MMM"),
-                Some(&mut date),
+                pattern,
+                Some(&mut buf),
                 None,
-            ),
-            GetTimeFormatEx(None, TIME_NOSECONDS, None, None, Some(&mut time)),
-        )
+            )
+        };
+        String::from_utf16_lossy(&buf[..(len - 1).max(0) as usize])
     };
-    let text =
-        |buffer: &[u16], len: i32| String::from_utf16_lossy(&buffer[..(len - 1).max(0) as usize]);
-    format!("{}  {}", text(&date, date_len), text(&time, time_len))
+    let mut time = [0u16; 32];
+    // SAFETY: Valid bounded buffer passed to GetTimeFormatEx.
+    let time_len = unsafe { GetTimeFormatEx(None, TIME_NOSECONDS, None, None, Some(&mut time)) };
+    let time_str = String::from_utf16_lossy(&time[..(time_len - 1).max(0) as usize]);
+    (fmt_date(w!("ddd d MMM")), fmt_date(w!("d MMM")), time_str)
+}
+
+/// Current date and time in the regional format of the user, e.g. "vie 13 nov  19:42".
+#[must_use]
+pub fn clock_text() -> String {
+    let (date, _, time) = clock_parts();
+    format!("{date}  {time}")
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type Config, type LocatedWeather, type WeatherCity, type WeatherLocationMode, locateWeather, searchWeatherCities, cancelWeatherLocation, openWeatherLocationSettings } from "./config";
+import { type Config, type DockWidgetPosition, type LocatedWeather, type WeatherCity, type WeatherLocationMode, locateWeather, searchWeatherCities, cancelWeatherLocation, openWeatherLocationSettings } from "./config";
 import { Card, Row, SubRow, Toggle, Select } from "./controls";
 import type { Texts } from "./i18n";
 
@@ -161,6 +161,15 @@ export function WeatherSettings({ config, texts: t, onChange }: {
     <Row label={t.weatherShow} hint={t.weatherHint}>
       <Toggle label={t.weatherShow} checked={!!config.weather} onChange={toggle} />
     </Row>
+    <SubRow label={t.weatherPosition} open={!!config.weather}>
+      <Select<DockWidgetPosition> label={t.weatherPosition} value={config.weatherPosition ?? "dockRight"}
+        onChange={(weatherPosition) => onChange({ weatherPosition })} options={[
+          { value: "farLeft", label: t.dockPosFarLeft },
+          { value: "dockLeft", label: t.dockPosDockLeft },
+          { value: "dockRight", label: t.dockPosDockRight },
+          { value: "farRight", label: t.dockPosFarRight },
+        ]} />
+    </SubRow>
     <SubRow label={t.weatherLocation} open={!!config.weather}>
       <Select label={t.weatherLocation} value={mode} onChange={chooseMode} options={[
         { value: "auto", label: t.weatherAutomatic }, { value: "city", label: t.weatherChooseCity },

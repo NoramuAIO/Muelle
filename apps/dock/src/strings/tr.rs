@@ -131,4 +131,12 @@ pub(super) const TEXT: Strings = Strings {
     hidden_icons_title: "Gizli Simgeler",
     hidden_icons_empty: "Gizli tepsi simgesi yok",
     hidden_icons_native: "Sistem tepsisi",
+    dock_pos_far_left: "En sol (ekran köşesi)",
+    dock_pos_left: "Dock'un solu",
+    dock_pos_right: "Dock'un sağı",
+    dock_pos_far_right: "En sağ (ekran köşesi)",
+    dock_clock_title: "Dock saati",
+    dock_clock_hide: "Saati Dock'tan gizle",
+    dock_clock_show: "Dock'ta saati göster",
+    dock_clock_settings: "Saat ve Dock ayarları…",
 };

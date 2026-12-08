@@ -14,7 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{Appearance, Config, ConfigError, CustomStartCategory, WeekStart};
+use crate::{Appearance, Config, ConfigError, CustomStartCategory, DockWidgetPosition, WeekStart};
 
 pub const CONFIG_SECTION_NAMES: [&str; 8] = [
     "dock",
@@ -117,6 +117,9 @@ pub struct DockDetailedConfig {
     pub hiding_opacity: Option<u8>,
     pub sync_taskbar_pins: bool,
     pub hide_system_hosts: bool,
+    pub weather_position: DockWidgetPosition,
+    pub show_clock: bool,
+    pub clock_position: DockWidgetPosition,
 }
 
 impl Default for DockDetailedConfig {
@@ -136,6 +139,9 @@ impl Default for DockDetailedConfig {
             hiding_opacity: None,
             sync_taskbar_pins: false,
             hide_system_hosts: true,
+            weather_position: DockWidgetPosition::DockRight,
+            show_clock: true,
+            clock_position: DockWidgetPosition::DockRight,
         }
     }
 }
@@ -656,6 +662,9 @@ impl DetailedConfigs {
         self.dock.hiding_opacity = config.dock_hiding_opacity;
         self.dock.sync_taskbar_pins = config.dock_sync_taskbar_pins;
         self.dock.hide_system_hosts = config.dock_hide_system_hosts;
+        self.dock.weather_position = config.weather_position;
+        self.dock.show_clock = config.dock_clock;
+        self.dock.clock_position = config.dock_clock_position;
 
         self.start.enable_pins = config.start_menu_show_pinned;
         self.start.pinned_apps.clone_from(&config.start_menu_pinned);
@@ -745,6 +754,18 @@ impl DetailedConfigs {
         }
         if self.dock.hide_system_hosts != previous.dock.hide_system_hosts {
             config.dock_hide_system_hosts = self.dock.hide_system_hosts;
+            changed = true;
+        }
+        if self.dock.weather_position != previous.dock.weather_position {
+            config.weather_position = self.dock.weather_position;
+            changed = true;
+        }
+        if self.dock.show_clock != previous.dock.show_clock {
+            config.dock_clock = self.dock.show_clock;
+            changed = true;
+        }
+        if self.dock.clock_position != previous.dock.clock_position {
+            config.dock_clock_position = self.dock.clock_position;
             changed = true;
         }
         if self.menubar.keep_windows_below != previous.menubar.keep_windows_below {

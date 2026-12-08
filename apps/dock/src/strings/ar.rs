@@ -141,4 +141,12 @@ pub(super) const TEXT: Strings = Strings {
     hidden_icons_title: "الرموز المخفية",
     hidden_icons_empty: "لا توجد رموز مخفية",
     hidden_icons_native: "شريط النظام",
+    dock_pos_far_left: "أقصى اليسار (ركن الشاشة)",
+    dock_pos_left: "يسار Dock",
+    dock_pos_right: "يمين Dock",
+    dock_pos_far_right: "أقصى اليمين (ركن الشاشة)",
+    dock_clock_title: "ساعة Dock",
+    dock_clock_hide: "إخفاء الساعة من Dock",
+    dock_clock_show: "إظهار الساعة في Dock",
+    dock_clock_settings: "إعدادات الساعة وDock…",
 };

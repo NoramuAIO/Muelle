@@ -90,29 +90,35 @@ impl App {
         // Keep the active-area boundary aligned with the icons as they grow.
         let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * self.amount.value;
         let (along, across) = stage.to_dock(point);
-        // The fixed weather card occupies the same Dock input bounds, but
-        // must never start icon magnification when Windows routes a move here.
-        let over_weather = stage.weather_place.is_some_and(|p| {
-            let start = stage
-                .to_dock(POINT {
-                    x: p.bounds.left,
-                    y: p.bounds.top,
-                })
-                .0;
-            let end = stage
-                .to_dock(POINT {
-                    x: p.bounds.right,
-                    y: p.bounds.bottom,
-                })
-                .0;
-            along >= start.min(end)
-        });
+        // Fixed Dock widgets (Weather / Clock) occupy the same Dock input bounds,
+        // so moving onto them must hold the Dock open without magnifying app icons.
+        let hits_dock_widget = |place: Option<crate::weather::Placement>| {
+            place.is_some_and(|p| {
+                !p.standalone && {
+                    let start = stage
+                        .to_dock(POINT {
+                            x: p.bounds.left,
+                            y: p.bounds.top,
+                        })
+                        .0;
+                    let end = stage
+                        .to_dock(POINT {
+                            x: p.bounds.right,
+                            y: p.bounds.bottom,
+                        })
+                        .0;
+                    along >= start.min(end) && along <= start.max(end)
+                }
+            })
+        };
+        let over_widget =
+            hits_dock_widget(stage.weather_place) || hits_dock_widget(stage.clock_place);
         if self.hovering && across < -rise - LEAVE_HALO * stage.scale {
             return self.on_mouse_leave();
         }
 
         self.cursor = along;
-        let amount = if over_weather { 0.0 } else { 1.0 };
+        let amount = if over_widget { 0.0 } else { 1.0 };
         if !self.hovering || self.amount.target != amount || self.slide.target != 0.0 {
             // Every part of the reveal strip opens the Dock. The weather tail
             // holds it open without magnifying apps; it is not a pointer exit.
@@ -161,6 +167,7 @@ impl App {
             }
         };
         self.weather_after_menu(pointer);
+        self.dock_clock_after_menu(pointer);
         if pointer == self.input {
             self.on_mouse_move()
         } else {

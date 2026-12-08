@@ -6,7 +6,12 @@ mod placement;
 #[path = "weather/text.rs"]
 pub mod text;
 pub use card::{Card, Key, Model};
-pub use placement::{Placement, extra_length, place, reserve};
+pub use placement::{
+    Placement, WidgetAnchor, clock_extra_length, clock_length, extra_length, place_rect,
+    weather_length,
+};
+#[cfg(test)]
+pub use placement::{place, reserve};
 
 #[path = "weather/popup.rs"]
 pub mod popup;

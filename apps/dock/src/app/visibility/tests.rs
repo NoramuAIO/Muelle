@@ -162,6 +162,7 @@ impl Fixture {
             mascot: None,
             companion: super::super::companion::State::default(),
             weather: super::super::weather::State::default(),
+            dock_clock: super::super::clock_widget::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,
@@ -575,6 +576,8 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
             },
             compact: false,
             edge: muelle_core::frame::DockEdge::Bottom,
+            anchor: crate::weather::WidgetAnchor::Center,
+            standalone: false,
         },
         screen: RECT {
             left: -33000,

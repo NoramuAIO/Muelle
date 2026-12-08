@@ -141,4 +141,12 @@ pub(super) const TEXT: Strings = Strings {
     hidden_icons_title: "Iconos ocultos",
     hidden_icons_empty: "Sin iconos ocultos",
     hidden_icons_native: "Bandeja del sistema",
+    dock_pos_far_left: "Extremo izquierdo (esquina)",
+    dock_pos_left: "Izquierda del Dock",
+    dock_pos_right: "Derecha del Dock",
+    dock_pos_far_right: "Extremo derecho (esquina)",
+    dock_clock_title: "Reloj del Dock",
+    dock_clock_hide: "Ocultar reloj del Dock",
+    dock_clock_show: "Mostrar reloj en el Dock",
+    dock_clock_settings: "Ajustes de reloj y Dock…",
 };

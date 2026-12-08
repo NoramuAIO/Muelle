@@ -277,6 +277,31 @@ impl Theme {
         root.Children()?.InsertAtTop(&material.rim)?;
         Ok(root)
     }
+
+    /// Standalone Dock capsule shell (`FarLeft` / `FarRight`) sharing the exact
+    /// tint, backdrop blur, sheen, and rim geometry of the Dock bar.
+    pub fn dock_capsule(
+        &self,
+        gfx: &Gfx,
+        size: Vector2,
+        radius: f32,
+        scale: f32,
+        edge: DockEdge,
+    ) -> Result<ContainerVisual> {
+        let stroke = scale.max(1.0);
+        let material = GlassSurface::build(gfx, *self, radius, stroke, edge)?;
+        material.glass.SetSize(size)?;
+        material.outline.SetSize(size)?;
+        material.rim.SetSize(size)?;
+        material
+            .rim_geometry
+            .SetSize(v2(size.X - stroke, size.Y - stroke))?;
+        let root = gfx.compositor.CreateContainerVisual()?;
+        root.SetSize(size)?;
+        root.Children()?.InsertAtTop(&material.glass)?;
+        root.Children()?.InsertAtTop(&material.rim)?;
+        Ok(root)
+    }
 }
 
 /// The material is shared so dock and preview panels follow the same theme

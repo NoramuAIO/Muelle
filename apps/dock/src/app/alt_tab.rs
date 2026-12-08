@@ -234,10 +234,16 @@ impl App {
         );
         muelle_shell::winkey::set_win_tab_enabled(self.win_tab_active());
         muelle_shell::winkey::set_enabled(self.config.start_menu_custom);
-        self.weather.hover_zoom.omega =
+        let zoom_omega =
             (4200.0 / self.detailed.dock.weather_hover_ms.max(40) as f32).clamp(8.0, 80.0);
+        self.weather.hover_zoom.omega = zoom_omega;
         if self.weather.hovering {
             self.weather.hover_zoom.target =
+                self.detailed.dock.weather_hover_scale.clamp(1.0, 1.25);
+        }
+        self.dock_clock.hover_zoom.omega = zoom_omega;
+        if self.dock_clock.hovering {
+            self.dock_clock.hover_zoom.target =
                 self.detailed.dock.weather_hover_scale.clamp(1.0, 1.25);
         }
         self.apply_menu_bar_setting();

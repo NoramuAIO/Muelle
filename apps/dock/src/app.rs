@@ -17,6 +17,8 @@
 mod activation;
 mod alt_tab;
 mod assets;
+mod clock_widget;
+pub(crate) use clock_widget::signal as dock_clock_signal;
 mod companion;
 pub(crate) use companion::companion_poke;
 mod control_center;
@@ -329,6 +331,7 @@ const CMD_SHOW_DESKTOP: u32 = 12;
 const CMD_TASK_MANAGER: u32 = 13;
 const CMD_TASKBAR_SETTINGS: u32 = 14;
 const CMD_WINDOWS_SETTINGS: u32 = 20;
+const CMD_SHOW_DOCK_CLOCK: u32 = 21;
 const CMD_UNGROUP: u32 = 15;
 const CMD_REMOVE_FOLDER: u32 = 16;
 const CMD_FORGET_RECENT: u32 = 17;
@@ -559,6 +562,7 @@ impl PreviewOrder {
 
 enum MenuTarget {
     Weather,
+    Clock,
     Entry {
         id: String,
         role: Role,
@@ -649,6 +653,9 @@ struct StageKey {
     max_scale: f32,
     indicators: bool,
     weather: bool,
+    weather_pos: muelle_config::DockWidgetPosition,
+    dock_clock: bool,
+    dock_clock_pos: muelle_config::DockWidgetPosition,
     corner_radius_bits: u32,
     glass_opacity_bits: u32,
     hiding_bg: Option<[u8; 3]>,
@@ -673,6 +680,7 @@ struct Stage {
     reorder: Option<ReorderMotion>,
     layout: Layout,
     weather_place: Option<crate::weather::Placement>,
+    clock_place: Option<crate::weather::Placement>,
     magnifier: Magnifier,
     icon: f32,
     gap: f32,
@@ -907,6 +915,7 @@ pub(crate) struct App {
     mascot: Option<mascot::Mascot>,
     companion: companion::State,
     weather: weather::State,
+    dock_clock: clock_widget::State,
     /// Charging and energy saver at the last power change.
     power_seen: Option<(Option<bool>, bool)>,
     /// When the charger act last played.

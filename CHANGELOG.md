@@ -89,6 +89,12 @@ copia la sección de la versión que se publica a la release de GitHub.
   cache/temp setups) and system UI/overlay hosts (`PickerHost.exe`,
   `ScreenClippingHost.exe`, `CredentialUIBroker.exe`, etc.) out of the Dock
   unless explicitly pinned.
+- Added a toggleable Dock Clock widget (`dockClock`, click to open Muelle's
+  Notification & Calendar Center, right-click for placement/settings/hide
+  actions) and independent 4-position placement (`farLeft`, `dockLeft`,
+  `dockRight`, `farRight`) via `weatherPosition` and `dockClockPosition` for
+  both the Weather card and the Dock Clock in Settings, `configs/dock.json`,
+  and Dock context menus.
 
 ### Español
 
@@ -171,6 +177,12 @@ copia la sección de la versión que se publica a la release de GitHub.
   para ocultar instaladores temporales (`msiexec.exe`) y hosts de interfaz del
   sistema (`PickerHost.exe`, `ScreenClippingHost.exe`, etc.) del Dock salvo que
   estén fijados.
+- Añadido un widget de Reloj configurable para el Dock (`dockClock`, clic para
+  abrir el Centro de Notificaciones y Calendario de Muelle, clic derecho para
+  ubicación/ajustes/ocultar) y colocación independiente en 4 posiciones
+  (`farLeft`, `dockLeft`, `dockRight`, `farRight`) mediante `weatherPosition` y
+  `dockClockPosition` tanto para la tarjeta del Clima como para el Reloj en
+  Ajustes, `configs/dock.json` y los menús contextuales del Dock.
 
 ## [0.1.31]
 

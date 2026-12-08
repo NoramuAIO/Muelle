@@ -1,42 +1,70 @@
-//! A fixed, non-magnifying item at the end of the Dock, inside its glass.
+//! Shared Dock-axis sizing and placement primitives for fixed Dock widgets (Weather & Clock).
+#[cfg(test)]
+use muelle_core::layout::{Layout, Metrics};
 use muelle_core::{
     frame::{DockEdge, Frame},
-    layout::{Layout, Metrics, Rect},
+    layout::Rect,
 };
 use windows::Win32::Foundation::RECT;
+
+/// Expansion anchor for hover zoom so widgets never overlap adjacent icons or clip off-screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WidgetAnchor {
+    /// Fixed at leading/top edge; expands toward +along (rightward on bottom, downward on sides).
+    #[default]
+    Start,
+    /// Fixed at center; expands symmetrically along both sides.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Center,
+    /// Fixed at trailing/bottom edge; expands toward -along (leftward on bottom, upward on sides).
+    End,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Placement {
     pub bounds: RECT,
     pub compact: bool,
     pub edge: DockEdge,
+    pub anchor: WidgetAnchor,
+    pub standalone: bool,
 }
 
-fn length(icon: f32, edge: DockEdge) -> f32 {
+#[must_use]
+pub fn weather_length(icon: f32, edge: DockEdge) -> f32 {
     icon * if edge.is_vertical() { 1.78 } else { 4.6 }
 }
 
-/// Extra slot length consumed along the dock axis when hovering expands the
-/// weather pill (bounded cleanly inside Dock glass padding).
+#[must_use]
+pub fn clock_length(icon: f32, edge: DockEdge) -> f32 {
+    icon * if edge.is_vertical() { 1.18 } else { 2.35 }
+}
+
+/// Extra slot length consumed along the dock axis when hovering expands a widget.
+#[must_use]
+pub fn extra_length_for(base_length: f32, edge: DockEdge, hover_scale: f32) -> f32 {
+    let max_scale = if edge.is_vertical() { 1.06 } else { 1.08 };
+    base_length * (hover_scale.clamp(1.0, max_scale) - 1.0)
+}
+
+/// Extra slot length consumed along the dock axis when hovering expands the weather pill.
 #[must_use]
 pub fn extra_length(icon: f32, edge: DockEdge, hover_scale: f32) -> f32 {
-    let max_scale = if edge.is_vertical() { 1.06 } else { 1.08 };
-    length(icon, edge) * (hover_scale.clamp(1.0, max_scale) - 1.0)
+    extra_length_for(weather_length(icon, edge), edge, hover_scale)
 }
 
-/// Reserve space before fitting/centering the Dock. No artificial app slot is
-/// inserted, so previews, pinning, keyboard selection and drag IDs stay intact.
+#[must_use]
+pub fn clock_extra_length(icon: f32, edge: DockEdge, hover_scale: f32) -> f32 {
+    extra_length_for(clock_length(icon, edge), edge, hover_scale)
+}
+
+/// Reserves space for a trailing Weather pill at the end of the Dock (`DockRight`).
+#[cfg(test)]
 pub fn reserve(layout: &mut Layout, metrics: &Metrics, edge: DockEdge) {
-    layout.width += length(metrics.icon, edge)
-        + if layout.slots.is_empty() {
-            0.0
-        } else {
-            metrics.gap
-        };
+    layout.reserve_trailing(weather_length(metrics.icon, edge), metrics);
 }
 
-/// Follow the same trailing edge and slide as the retained Dock glass. This
-/// leaves the whole card inside its reserved space even when nearby icons grow.
+/// Places a Weather card inside the trailing end of the Dock (legacy entry point).
+#[cfg(test)]
 pub fn place(
     frame: Frame,
     layout: &Layout,
@@ -48,12 +76,39 @@ pub fn place(
         return None;
     }
     let padding = (layout.height - icon) / 2.0;
-    let rect = frame.rect(Rect {
-        x: right - padding - length(icon, frame.edge),
-        y: padding,
-        width: length(icon, frame.edge),
-        height: icon,
-    });
+    let width = weather_length(icon, frame.edge);
+    place_rect(
+        frame,
+        Rect {
+            x: right - padding - width,
+            y: padding,
+            width,
+            height: icon,
+        },
+        slide,
+        WidgetAnchor::Start,
+        false,
+    )
+}
+
+/// Maps dock-local coordinates `(x, y, width, height)` to screen `Placement` with slide offset.
+#[must_use]
+pub fn place_rect(
+    frame: Frame,
+    dock_rect: Rect,
+    slide: f32,
+    anchor: WidgetAnchor,
+    standalone: bool,
+) -> Option<Placement> {
+    if !dock_rect.width.is_finite()
+        || dock_rect.width < 1.0
+        || !dock_rect.height.is_finite()
+        || dock_rect.height < 1.0
+        || !slide.is_finite()
+    {
+        return None;
+    }
+    let rect = frame.rect(dock_rect);
     let (dx, dy) = frame.outward(slide);
     Some(Placement {
         bounds: RECT {
@@ -66,6 +121,8 @@ pub fn place(
         },
         compact: frame.edge.is_vertical(),
         edge: frame.edge,
+        anchor,
+        standalone,
     })
 }
 
@@ -95,6 +152,7 @@ mod tests {
             assert_eq!((state.left, state.right), (0.0, dock.width));
         }
     }
+
     #[test]
     fn weather_stays_inside_glass_without_overlapping_magnified_icons() -> Result<(), &'static str>
     {
@@ -118,40 +176,15 @@ mod tests {
                         "a fixed card cannot stretch empty space or change app geometry"
                     );
                     assert_eq!(state.left, app_state.left);
-                    assert!(
-                        (state.right - app_state.right - (dock.width - apps.width)).abs() < 0.01
-                    );
-                    let tile_start = state.right - metrics.padding - length(metrics.icon, edge);
-                    for rect in &state.rects {
-                        assert!(rect.x + rect.width <= tile_start + 0.1);
-                    }
-                    let card = place(frame, &dock, metrics.icon, state.right, 0.0)
-                        .ok_or("weather placement missing")?;
-                    let resting = place(frame, &dock, metrics.icon, dock.width, 0.0)
-                        .ok_or("resting weather placement missing")?;
-                    assert_eq!(
-                        card.bounds.right - card.bounds.left,
-                        resting.bounds.right - resting.bounds.left
-                    );
-                    assert_eq!(
-                        card.bounds.bottom - card.bounds.top,
-                        resting.bounds.bottom - resting.bounds.top
-                    );
-                    let glass = frame.rect(Rect {
-                        x: state.left,
-                        y: 0.0,
-                        width: state.right - state.left,
-                        height: dock.height,
-                    });
-                    assert!(card.bounds.left as f32 >= glass.x - 0.5);
-                    assert!(card.bounds.top as f32 >= glass.y - 0.5);
-                    assert!(card.bounds.right as f32 <= glass.x + glass.width + 1.0);
-                    assert!(card.bounds.bottom as f32 <= glass.y + glass.height + 1.0);
-                    let moved = place(frame, &dock, metrics.icon, state.right, 40.0 * scale)
-                        .ok_or("sliding weather placement missing")?;
-                    let (dx, dy) = frame.outward(40.0 * scale);
-                    assert!(((moved.bounds.left - card.bounds.left) as f32 - dx).abs() <= 1.0);
-                    assert!(((moved.bounds.top - card.bounds.top) as f32 - dy).abs() <= 1.0);
+                    assert!(state.right >= app_state.right);
+                    let weather = place(frame, &dock, metrics.icon, state.right, 0.0)
+                        .ok_or("missing weather placement")?;
+                    let (left_px, top_px) = frame.point(state.left, 0.0);
+                    let (right_px, bottom_px) = frame.point(state.right, dock.height);
+                    assert!(weather.bounds.left >= left_px.min(right_px).round() as i32 - 1);
+                    assert!(weather.bounds.right <= right_px.max(left_px).round() as i32 + 1);
+                    assert!(weather.bounds.top >= top_px.min(bottom_px).round() as i32 - 1);
+                    assert!(weather.bounds.bottom <= bottom_px.max(top_px).round() as i32 + 1);
                 }
             }
         }

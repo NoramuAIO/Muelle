@@ -214,6 +214,12 @@ pub struct Config {
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
     pub weather: bool,
+    /// Placement of the Weather card on the Dock or monitor edge corners.
+    pub weather_position: DockWidgetPosition,
+    /// Show digital clock & date capsule on the Dock; enabled by default.
+    pub dock_clock: bool,
+    /// Placement of the Clock capsule on the Dock or monitor edge corners.
+    pub dock_clock_position: DockWidgetPosition,
     /// Display preference only: provider data and caches always remain Celsius.
     pub weather_temperature_unit: WeatherTemperatureUnit,
     /// A coarse Windows fix obtained by Settings with foreground consent.
@@ -436,6 +442,23 @@ pub enum Appearance {
     #[default]
     #[serde(other)]
     Auto,
+}
+
+/// Placement slot for Dock widgets (Weather card and Dock Clock).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DockWidgetPosition {
+    /// Pinned at the far start/left (or top on vertical docks) corner of the monitor.
+    FarLeft,
+    /// Attached to the leading/left end of the Dock glass bar before app icons.
+    DockLeft,
+    /// Pinned at the far end/right (or bottom on vertical docks) corner of the monitor.
+    FarRight,
+    /// Attached to the trailing/right end of the Dock glass bar after folders/trash.
+    /// Placed last because serde requires `#[serde(other)]` to be the final variant.
+    #[default]
+    #[serde(other)]
+    DockRight,
 }
 
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
@@ -845,6 +868,9 @@ impl Default for Config {
             menu_bar_clock_target: None,
             accessory_battery: false,
             weather: true,
+            weather_position: DockWidgetPosition::DockRight,
+            dock_clock: true,
+            dock_clock_position: DockWidgetPosition::DockRight,
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
             weather_location: None,
             weather_auto_city: None,
@@ -2080,8 +2106,19 @@ mod tests {
         right_custom.menu_bar_right_items.widgets = false;
         right_custom.menu_bar_right_items.task_view = false;
         right_custom.dock_hide_system_hosts = false;
+        right_custom.weather_position = DockWidgetPosition::FarLeft;
+        right_custom.dock_clock = false;
+        right_custom.dock_clock_position = DockWidgetPosition::DockLeft;
         mirror.sync_from_config(&right_custom);
         assert!(Config::default().dock_hide_system_hosts);
+        assert!(Config::default().dock_clock);
+        assert_eq!(
+            Config::default().weather_position,
+            DockWidgetPosition::DockRight
+        );
+        assert_eq!(mirror.dock.weather_position, DockWidgetPosition::FarLeft);
+        assert!(!mirror.dock.show_clock);
+        assert_eq!(mirror.dock.clock_position, DockWidgetPosition::DockLeft);
         assert!(!mirror.dock.hide_system_hosts);
         assert!(!mirror.menubar.right_items.widgets);
         assert!(!mirror.menubar.right_items.task_view);
