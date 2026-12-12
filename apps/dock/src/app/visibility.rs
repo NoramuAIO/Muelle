@@ -90,6 +90,14 @@ impl App {
                 self.smart_hidden,
                 self.start_hidden,
             );
+        if hidden
+            && !self.start_hidden
+            && !self.weather_holds_open()
+            && !self.dock_clock_holds_open()
+            && let Some(pointer) = self.pointer_window_at_cursor()
+        {
+            let _ = self.adopt_card_hover(pointer);
+        }
         if hidden && let Some(until) = self.peek_until {
             // Out for an app asking for attention: hide once its bounce is
             // over. Other paths can re-arm the timer sooner; it waits again.
@@ -107,6 +115,14 @@ impl App {
                 return Ok(());
             }
             self.peek_until = None;
+        }
+        if hidden
+            && !self.start_hidden
+            && !self.weather_holds_open()
+            && !self.dock_clock_holds_open()
+            && let Some(pointer) = self.pointer_window_at_cursor()
+        {
+            let _ = self.adopt_card_hover(pointer);
         }
         if hidden
             && !self.start_hidden
@@ -286,9 +302,13 @@ impl App {
             if self.stage.as_ref().is_some_and(|stage| stage.key.screen == screen));
         self.arm_edge_timer(wait);
         if !on_dock_edge
-            && self.config.hides_automatically()
-            && !self.hovering
-            && self.slide.target == 0.0
+            && should_arm_edge_hide(
+                self.config.hides_automatically(),
+                self.hovering,
+                self.weather_holds_open(),
+                self.dock_clock_holds_open(),
+                self.slide.target,
+            )
         {
             // SAFETY: Existing hide timer on the dock input window.
             unsafe {
@@ -356,7 +376,24 @@ impl App {
         } else {
             None
         };
+        let transient_refusal = should_retry_refused_reveal(
+            self.menu_open
+                || self.press.is_some()
+                || self.drag_over
+                || self.drag.is_some()
+                || self.switching
+                || !self.flights.is_empty()
+                || mouse_down,
+            self.hovering,
+            self.config.hides_automatically(),
+            self.config.dock_monitor.is_none() || self.dock_display == Some(screen),
+            monitor_at(point).is_some_and(|monitor| monitor.screen == screen),
+            tracker::foreground_is_fullscreen(screen),
+        );
         if let Some(reason) = refused {
+            if transient_refusal {
+                edge_watch::retry_on_move(EdgeTarget::Dock(screen));
+            }
             // Only for another display, where nothing else shows why the
             // dock did not come: one line per rest of the pointer.
             if self
@@ -663,6 +700,34 @@ impl App {
             _ => Ok(()),
         }
     }
+}
+
+#[must_use]
+const fn should_arm_edge_hide(
+    auto_hiding: bool,
+    dock_hovering: bool,
+    weather_holds_open: bool,
+    clock_holds_open: bool,
+    slide_target: f32,
+) -> bool {
+    auto_hiding && !dock_hovering && !weather_holds_open && !clock_holds_open && slide_target == 0.0
+}
+
+#[must_use]
+const fn should_retry_refused_reveal(
+    transient_block: bool,
+    dock_hovering: bool,
+    auto_hiding: bool,
+    matching_monitor: bool,
+    pointer_on_screen: bool,
+    fullscreen: bool,
+) -> bool {
+    transient_block
+        && !dock_hovering
+        && auto_hiding
+        && matching_monitor
+        && pointer_on_screen
+        && !fullscreen
 }
 
 #[cfg(test)]

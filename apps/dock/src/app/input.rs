@@ -201,16 +201,48 @@ impl App {
         self.on_mouse_leave()
     }
 
-    fn pointer_over_input(&self) -> bool {
+    pub(super) fn pointer_window_at_cursor(&self) -> Option<HWND> {
         let mut point = POINT::default();
         // SAFETY: Read-only pointer and window queries.
         unsafe {
-            GetCursorPos(&mut point).is_ok()
-                && windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point) == self.input
+            GetCursorPos(&mut point)
+                .ok()
+                .map(|()| windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point))
+                .filter(|hwnd| !hwnd.is_invalid())
         }
     }
 
+    fn pointer_over_input(&self) -> bool {
+        self.pointer_window_at_cursor() == Some(self.input)
+    }
+
+    pub(super) fn adopt_card_hover(&mut self, pointer: HWND) -> Result<bool> {
+        if pointer.is_invalid() || self.drag.is_some() || self.drag_over || self.switching {
+            return Ok(false);
+        }
+        if let Some(card) = &self.weather.card
+            && card.hwnd() == pointer
+        {
+            card.track_after_menu(true);
+            let _ = self.weather_event(pointer, 1)?;
+            return Ok(self.weather_holds_open());
+        }
+        if let Some(card) = &self.dock_clock.card
+            && card.hwnd() == pointer
+        {
+            card.track_after_menu(true);
+            let _ = self.dock_clock_event(pointer, 1)?;
+            return Ok(self.dock_clock_holds_open());
+        }
+        Ok(false)
+    }
+
     pub(super) fn on_mouse_leave(&mut self) -> Result<()> {
+        let pointer = self.pointer_window_at_cursor().unwrap_or_default();
+        self.on_mouse_leave_with_pointer(pointer)
+    }
+
+    pub(super) fn on_mouse_leave_with_pointer(&mut self, pointer: HWND) -> Result<()> {
         // Capture redirects input between our same-thread windows even without
         // keyboard focus. Keep it only while a real press/drag owns the pointer.
         if self.press.is_none()
@@ -222,6 +254,12 @@ impl App {
             self.stop_drag_input();
         }
         if !self.hovering || self.drag.is_some() || self.drag_over || self.menu_open {
+            return Ok(());
+        }
+        // Moving directly from Dock input onto an overlapping/adjacent Weather or
+        // Clock card (especially while sliding up under a stationary cursor) must
+        // hand the autohide hold straight to that card without arming HIDE_TIMER.
+        if self.adopt_card_hover(pointer)? {
             return Ok(());
         }
         self.hovering = false;

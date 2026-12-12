@@ -734,3 +734,31 @@ fn native_start_key_keeps_dock_visible_and_follows_hiding_rules() {
     assert!(super::dock_should_hide(false, true, true, false));
     assert!(super::dock_should_hide(true, false, false, false));
 }
+
+#[test]
+fn automatic_hide_and_transient_reveal_retries_respect_card_holds() {
+    assert!(super::should_arm_edge_hide(true, false, false, false, 0.0));
+    assert!(!super::should_arm_edge_hide(true, true, false, false, 0.0));
+    assert!(!super::should_arm_edge_hide(true, false, true, false, 0.0));
+    assert!(!super::should_arm_edge_hide(true, false, false, true, 0.0));
+    assert!(!super::should_arm_edge_hide(true, false, false, false, 1.0));
+    assert!(!super::should_arm_edge_hide(
+        false, false, false, false, 0.0
+    ));
+
+    assert!(super::should_retry_refused_reveal(
+        true, false, true, true, true, false
+    ));
+    assert!(!super::should_retry_refused_reveal(
+        false, false, true, true, true, false
+    ));
+    assert!(!super::should_retry_refused_reveal(
+        true, true, true, true, true, false
+    ));
+    assert!(!super::should_retry_refused_reveal(
+        true, false, true, false, true, false
+    ));
+    assert!(!super::should_retry_refused_reveal(
+        true, false, true, true, true, true
+    ));
+}

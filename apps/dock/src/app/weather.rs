@@ -345,11 +345,19 @@ impl App {
                 subtitle: subtitle.to_owned(),
                 glyph,
             };
+            let is_new = self.weather.card.is_none();
             let result = if let Some(view) = &mut self.weather.card {
                 view.update(&self.gfx, key, &model)
             } else {
                 Card::new(&self.gfx, key, &model).map(|view| self.weather.card = Some(view))
             };
+            if is_new
+                && self.config.hides_automatically()
+                && let Some(view) = &self.weather.card
+                && self.pointer_window_at_cursor() == Some(view.hwnd())
+            {
+                let _ = self.adopt_card_hover(view.hwnd());
+            }
             if let Some(view) = &mut self.weather.card
                 && let Err(error) = view.set_hover_scale(self.weather.hover_zoom.value)
             {

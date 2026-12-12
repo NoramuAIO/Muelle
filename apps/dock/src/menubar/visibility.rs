@@ -87,8 +87,12 @@ impl MenuBar {
                 self.park_surface()?;
                 self.set_cloaked(true);
             }
-            self.place_inner(false)?;
-            if let Err(error) = self.animate_visibility(gfx, inside, from_hidden) {
+            // Start the slide animation before placing so `slide_animating` genuinely
+            // defers synchronous Explorer ABM_SETPOS / push_windows_below on reveal Frame 0.
+            let anim_result = self
+                .animate_visibility(gfx, inside, from_hidden)
+                .and_then(|()| self.place_inner(false));
+            if let Err(error) = anim_result {
                 muelle_shell::log::line(&format!("animación de barra superior: {error:#}"));
                 self.hide_until = None;
                 self.slide_anim = None;
@@ -261,7 +265,12 @@ impl MenuBar {
         if anim.to >= 1.0 {
             self.set_cloaked(false);
             self.reset_surface()?;
-            if !self.auto_hide && !self.covered {
+            if should_place_after_reveal(
+                self.auto_hide,
+                self.covered,
+                self.reserves(),
+                self.was_reserving,
+            ) {
                 self.place()?;
             }
         } else {
@@ -829,9 +838,18 @@ pub(super) const fn reserves_clearance(
     visible && ((!hide_setting && !smart) || (keep_windows_below && (!auto_hide || revealed)))
 }
 
+pub(super) const fn should_place_after_reveal(
+    auto_hide: bool,
+    covered: bool,
+    reserves: bool,
+    was_reserving: bool,
+) -> bool {
+    (!auto_hide && !covered) || (reserves && !was_reserving)
+}
+
 #[cfg(test)]
 mod clearance_tests {
-    use super::reserves_clearance;
+    use super::{reserves_clearance, should_place_after_reveal};
 
     #[test]
     fn automatic_and_intelligent_reserve_only_while_bar_is_open() {
@@ -848,5 +866,10 @@ mod clearance_tests {
         assert!(!reserves_clearance(true, false, true, true, false, true));
         assert!(reserves_clearance(true, false, true, true, true, true));
         assert!(reserves_clearance(true, false, true, false, false, true));
+
+        // Automatic reveal commits deferred clearance once its slide finishes.
+        assert!(should_place_after_reveal(true, false, true, false));
+        assert!(!should_place_after_reveal(true, false, false, false));
+        assert!(should_place_after_reveal(false, false, false, false));
     }
 }

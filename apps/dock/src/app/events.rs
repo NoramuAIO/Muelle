@@ -600,9 +600,20 @@ pub fn group_view_press_lost() {
     });
 }
 
+impl App {
+    pub(super) fn menu_bar_held_open(&self) -> bool {
+        self.menu_open
+            || self.control_center.is_some()
+            || self.notif_center.is_some()
+            || self.hidden_icons.is_some()
+            || self.accessory_widget.is_some()
+            || self.task_view.is_some()
+    }
+}
+
 pub fn menu_bar_check_pointer() {
     with_app("barra superior", |app| {
-        if app.menu_open {
+        if app.menu_bar_held_open() {
             Ok(())
         } else {
             match &mut app.menubar {
@@ -653,7 +664,7 @@ pub fn menu_bar_pointer_moved(x: f32, y: f32) {
 
 pub fn menu_bar_island_hover_tick() {
     with_app("barra superior", |app| {
-        if app.menu_open {
+        if app.menu_bar_held_open() {
             Ok(())
         } else {
             match &mut app.menubar {

@@ -103,6 +103,11 @@ copia la sección de la versión que se publica a la release de GitHub.
   alarm banner suppression, and synced the Dock Clock card (`DockStyle`,
   `DWMWA_USE_HOSTBACKDROPBRUSH`, glass opacity, corner radius, hiding colors,
   and ink contrast) to match the Dock background.
+- Fixed `Automatic` Dock hiding flickering when hovering or revealing onto
+  Weather / Dock Clock capsules under a stationary pointer, re-armed `EdgeWatch`
+  on transient reveal refusals, and deferred `MenuBar` `Automatic` work-area
+  clearance until its slide-down animation completes while keeping the bar open
+  above active shell popups.
 
 ### Español
 
@@ -197,6 +202,10 @@ copia la sección de la versión que se publica a la release de GitHub.
   avisos, reforzada la supresión de banners nativos de Windows 11 (incluido
   Reloj), y sincronizado el estilo del Reloj del Dock (`DockStyle` y
   `DWMWA_USE_HOSTBACKDROPBRUSH`) con el fondo del Dock.
+- Corregida la ocultación en modo `Automático` del Dock al revelar o pasar sobre
+  las tarjetas de Clima o Reloj, rearmado `EdgeWatch` tras rechazos transitorios
+  y diferida la reserva de espacio en modo `Automático` de la barra superior
+  hasta terminar su animación de entrada manteniéndola visible sobre sus popups.
 
 ## [0.1.31]
 

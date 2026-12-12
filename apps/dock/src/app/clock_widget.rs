@@ -212,11 +212,19 @@ impl App {
             date_full,
             date_short,
         };
+        let is_new = self.dock_clock.card.is_none();
         let result = if let Some(view) = &mut self.dock_clock.card {
             view.update(&self.gfx, key, &model)
         } else {
             Card::new(&self.gfx, key, &model).map(|view| self.dock_clock.card = Some(view))
         };
+        if is_new
+            && self.config.hides_automatically()
+            && let Some(view) = &self.dock_clock.card
+            && self.pointer_window_at_cursor() == Some(view.hwnd())
+        {
+            let _ = self.adopt_card_hover(view.hwnd());
+        }
         if let Some(view) = &mut self.dock_clock.card {
             let _ = view.set_hover_scale(self.dock_clock.hover_zoom.value);
         }
