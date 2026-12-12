@@ -1,38 +1,34 @@
 //! UI Automation and Win32 bridge to Windows' native `ShellExperienceHost` /
 //! `ShellHost` toast banners and Notification Center actions.
 
-use std::{
-    sync::atomic::{AtomicIsize, Ordering},
-    time::Duration,
-};
+use std::time::Duration;
 
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE},
-        Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
             CoCreateInstance, CoInitializeEx, CoUninitialize,
         },
         UI::{
             Accessibility::{
-                CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-                IUIAutomationLegacyIAccessiblePattern, TreeScope_Descendants,
-                UIA_ButtonControlTypeId, UIA_CalendarControlTypeId, UIA_ControlTypePropertyId,
-                UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId, UIA_TextControlTypeId,
+                CUIAutomation, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomationElement,
+                IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+                IUIAutomationLegacyIAccessiblePattern, IUIAutomationTogglePattern,
+                TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+                UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+                UIA_LegacyIAccessiblePatternId, UIA_SplitButtonControlTypeId,
+                UIA_TextControlTypeId, UIA_TogglePatternId,
             },
             WindowsAndMessaging::{
                 EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowTextW,
-                GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_XVIRTUALSCREEN,
-                SM_YVIRTUALSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-                ShowWindowAsync,
+                GetWindowThreadProcessId, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
             },
         },
     },
     core::BOOL,
 };
-
-static CLIPPED_BANNER_HWND: AtomicIsize = AtomicIsize::new(0);
 
 use crate::notifications::{NotificationItem, ToastActionButton};
 
@@ -157,11 +153,67 @@ fn is_quick_settings_marker(auto_id: &str, class_name: &str) -> bool {
         || class_name.contains("ControlCenter")
 }
 
+fn is_toast_window_title(auto_id: &str, class_name: &str, name: &str) -> bool {
+    if is_action_center_marker(auto_id, class_name) || is_quick_settings_marker(auto_id, class_name)
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    auto_id.contains("Toast")
+        || class_name.contains("Toast")
+        || lower.contains("new notification")
+        || lower.contains("yeni bildirim")
+}
+
+fn is_banner_close_auto_id(auto_id: &str) -> bool {
+    auto_id.eq_ignore_ascii_case("DismissButton")
+        || auto_id.eq_ignore_ascii_case("NormalDismissButton")
+        || auto_id.eq_ignore_ascii_case("AC_ToastCenter_Toast_Dismiss")
+        || auto_id.contains("Toast_Dismiss")
+        || auto_id.eq_ignore_ascii_case("CloseButton")
+}
+
+fn is_chrome_aux_auto_id(auto_id: &str) -> bool {
+    is_banner_close_auto_id(auto_id)
+        || auto_id.contains("MoreOptions")
+        || auto_id.contains("ContextMenu")
+        || auto_id.contains("NotificationSetting")
+        || auto_id.eq_ignore_ascii_case("SettingsButton")
+}
+
+fn is_banner_close_entry(entry: &UiaButtonEntry, items: &[NotificationItem]) -> bool {
+    if is_banner_close_auto_id(&entry.auto_id) {
+        return true;
+    }
+    if !entry.auto_id.is_empty()
+        && (entry.auto_id.contains("Verb") || entry.auto_id.contains("Action"))
+    {
+        return false;
+    }
+    let label = entry.name.replace('&', "");
+    let trimmed = label.trim();
+    if items.iter().any(|item| {
+        item.actions.iter().any(|action| {
+            action
+                .content
+                .replace('&', "")
+                .trim()
+                .eq_ignore_ascii_case(trimmed)
+        })
+    }) {
+        return false;
+    }
+    trimmed.eq_ignore_ascii_case("Close notification")
+        || trimmed.eq_ignore_ascii_case("Bildirimi kapat")
+        || trimmed.eq_ignore_ascii_case("Dismiss notification")
+}
+
 fn is_toast_marker(auto_id: &str, class_name: &str, name: &str) -> bool {
     if is_action_center_marker(auto_id, class_name) {
         return false;
     }
     auto_id.eq_ignore_ascii_case("DismissButton")
+        || auto_id.eq_ignore_ascii_case("NormalDismissButton")
         || auto_id.eq_ignore_ascii_case("AC_ToastCenter_Toast_Dismiss")
         || auto_id.contains("Toast")
         || auto_id.contains("Dismiss")
@@ -244,6 +296,8 @@ fn inspect_core_window(
             .unwrap_or_default();
 
         let mut has_dismiss_button = false;
+        let explicit_toast_host = is_toast_window_title(&root_id, &root_cls, &root_name)
+            || is_toast_window_title("", "", &win_title);
         let mut has_toast_marker =
             is_toast_marker(&root_id, &root_cls, &root_name) || is_toast_marker("", "", &win_title);
         let mut has_action_center = is_action_center_marker(&root_id, &root_cls);
@@ -252,8 +306,18 @@ fn inspect_core_window(
         let button_cond = uia
             .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_ButtonControlTypeId.0.into())
             .ok()?;
-        let found = root.FindAll(TreeScope_Descendants, &button_cond).ok()?;
-        let count = found.Length().ok()?.min(80);
+        let search_cond = uia
+            .CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &UIA_SplitButtonControlTypeId.0.into(),
+            )
+            .ok()
+            .and_then(|split_cond| uia.CreateOrCondition(&button_cond, &split_cond).ok())
+            .unwrap_or(button_cond);
+        let found = root.FindAll(TreeScope_Descendants, &search_cond).ok()?;
+        // Action Center includes a full monthly calendar grid (~42 day buttons),
+        // so scan generously before capping to avoid missing notification actions.
+        let count = found.Length().ok()?.min(512);
         let mut buttons = Vec::with_capacity(count as usize);
 
         for idx in 0..count {
@@ -269,7 +333,7 @@ fn inspect_core_window(
                 .map(|b| b.to_string())
                 .unwrap_or_default();
             let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-            if auto_id.eq_ignore_ascii_case("DismissButton") {
+            if is_banner_close_auto_id(&auto_id) {
                 has_dismiss_button = true;
             }
             if is_toast_marker(&auto_id, &cls, &name) || text_matches_live_items(&name, live_items)
@@ -300,19 +364,20 @@ fn inspect_core_window(
             has_action_center = true;
         }
 
-        let compact = width <= (mon_w * 2) / 3 && height <= (mon_h * 2) / 3;
+        let fits_banner_width = width <= (mon_w * 2) / 3;
+        let compact = fits_banner_width && height <= (mon_h * 2) / 3;
         if !has_action_center
             && !has_quick_settings
             && !has_dismiss_button
             && !has_toast_marker
-            && compact
+            && (compact || fits_banner_width)
             && !live_items.is_empty()
             && let Ok(text_cond) = uia
                 .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())
             && let Ok(texts) = root.FindAll(TreeScope_Descendants, &text_cond)
             && let Ok(tcount) = texts.Length()
         {
-            for idx in 0..tcount.min(32) {
+            for idx in 0..tcount.min(64) {
                 let Ok(el) = texts.GetElement(idx) else {
                     continue;
                 };
@@ -328,8 +393,8 @@ fn inspect_core_window(
             ShellWindowKind::ActionCenter
         } else if !has_action_center
             && !has_quick_settings
-            && compact
             && (has_dismiss_button || has_toast_marker)
+            && (compact || fits_banner_width || explicit_toast_host)
         {
             ShellWindowKind::ToastBanner
         } else {
@@ -354,12 +419,22 @@ fn with_uia<T>(f: impl FnOnce(&IUIAutomation) -> Option<T>) -> Option<T> {
 }
 
 fn invoke_element(element: &IUIAutomationElement) -> bool {
-    // SAFETY: Standard UIA pattern invocation on a button element, with
-    // LegacyIAccessible fallback for WinUI templates omitting InvokePattern.
+    // SAFETY: Standard UIA pattern invocation on a button element; focuses and falls
+    // back across Toggle / LegacyIAccessible for WinUI 3 / XAML toast templates.
     unsafe {
+        if let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+        {
+            if pattern.Invoke().is_ok() {
+                return true;
+            }
+            if element.SetFocus().is_ok() && pattern.Invoke().is_ok() {
+                return true;
+            }
+        }
         if element
-            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .and_then(|pattern| pattern.Invoke())
+            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            .and_then(|pattern| pattern.Toggle())
             .is_ok()
         {
             return true;
@@ -373,60 +448,29 @@ fn invoke_element(element: &IUIAutomationElement) -> bool {
     }
 }
 
-pub(crate) fn restore_clipped_banner() {
-    let raw = CLIPPED_BANNER_HWND.swap(0, Ordering::AcqRel);
-    if raw == 0 {
-        return;
-    }
-    let hwnd = HWND(raw as *mut _);
-    // SAFETY: Restores default full-window region only if the HWND is still live.
-    unsafe {
-        if IsWindow(Some(hwnd)).as_bool() {
-            let _ = SetWindowRgn(hwnd, None, true);
-        }
-    }
-}
-
-fn hide_toast_banner_offscreen(hwnd: HWND, virt_x: i32, virt_y: i32) -> bool {
+fn hide_toast_banner_offscreen(hwnd: HWND, virt_x: i32, _virt_y: i32) -> bool {
     let target_x = virt_x - 4000;
-    let target_y = virt_y - 4000;
-    // SAFETY: Moves ShellExperienceHost ToastBanner offscreen without altering Z-order or focus.
+    // SAFETY: Moves ShellExperienceHost ToastBanner offscreen only if Windows honors the band.
     let _ = unsafe {
         SetWindowPos(
             hwnd,
             None,
             target_x,
-            target_y,
+            0,
             0,
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         )
     };
     let mut after = RECT::default();
-    // SAFETY: Verifies whether Windows honored the cross-band SetWindowPos.
-    if unsafe { GetWindowRect(hwnd, &mut after) }.is_ok() && after.right <= virt_x - 500 {
-        return true;
-    }
-    // Fallback when CoreWindow rejects or snaps back SetWindowPos: clip pixels visually
-    // to empty without calling SW_HIDE so UIA actions and alarm audio remain active.
-    // SAFETY: Transfers HRGN ownership to SetWindowRgn when non-zero; frees on error.
-    unsafe {
-        let rgn = CreateRectRgn(0, 0, 0, 0);
-        if !rgn.is_invalid() {
-            if SetWindowRgn(hwnd, Some(rgn), true) != 0 {
-                CLIPPED_BANNER_HWND.store(hwnd.0 as isize, Ordering::Release);
-                return true;
-            }
-            let _ = DeleteObject(rgn.into());
-        }
-    }
-    false
+    // SAFETY: Never report success unless the window actually moved offscreen.
+    unsafe { GetWindowRect(hwnd, &mut after) }.is_ok() && after.right <= virt_x - 500
 }
 
-/// Suppresses Windows' native duplicate `ToastCenter` popup when Muelle's custom
-/// toasts are active: closes normal popups via UIA `DismissButton` (with offscreen
-/// fallback for Win11 unhovered templates), and hides active alarm popups offscreen
-/// so their audio and UIA actions stay live.
+/// Suppresses Windows' native duplicate `ToastCenter` banner when Muelle's custom
+/// toasts are active by closing only its popup chrome (`X` / `DismissButton`,
+/// never alarm/action verb buttons), moving the notification silently to Action Center
+/// while leaving alarm audio and toast action buttons intact.
 pub(crate) fn suppress_native_toast_banner(
     live_items: &[NotificationItem],
     has_live_alarm: bool,
@@ -440,27 +484,8 @@ pub(crate) fn suppress_native_toast_banner(
             )
         };
         let mut acted = false;
-        if has_live_alarm {
-            for hwnd in enum_shell_core_windows() {
-                let Some(info) = inspect_core_window(uia, hwnd, live_items) else {
-                    continue;
-                };
-                if info.kind != ShellWindowKind::ToastBanner {
-                    continue;
-                }
-                if info.rect.right > virt_x - 500 {
-                    if hide_toast_banner_offscreen(info.hwnd, virt_x, virt_y) {
-                        acted = true;
-                    }
-                } else {
-                    acted = true;
-                }
-            }
-            return Some(acted);
-        }
-
-        restore_clipped_banner();
-        for _ in 0..4 {
+        let rounds = if has_live_alarm { 2 } else { 4 };
+        for _ in 0..rounds {
             let mut round_acted = false;
             for hwnd in enum_shell_core_windows() {
                 let Some(info) = inspect_core_window(uia, hwnd, live_items) else {
@@ -469,24 +494,30 @@ pub(crate) fn suppress_native_toast_banner(
                 if info.kind != ShellWindowKind::ToastBanner {
                     continue;
                 }
+                if info.rect.right > virt_x - 500
+                    && hide_toast_banner_offscreen(info.hwnd, virt_x, virt_y)
+                {
+                    acted = true;
+                    continue;
+                }
                 let mut dismissed = false;
-                for btn in info.buttons.iter().filter(|b| {
-                    b.auto_id.eq_ignore_ascii_case("DismissButton")
-                        || b.auto_id.contains("Toast_Dismiss")
-                        || b.auto_id.contains("Dismiss")
-                }) {
+                for btn in info
+                    .buttons
+                    .iter()
+                    .filter(|b| is_banner_close_entry(b, live_items))
+                {
                     if invoke_element(&btn.element) {
                         dismissed = true;
                         round_acted = true;
                         acted = true;
                     }
                 }
-                if !dismissed
-                    && info.rect.right > virt_x - 500
-                    && (hide_toast_banner_offscreen(info.hwnd, virt_x, virt_y)
-                        || unsafe { ShowWindowAsync(info.hwnd, SW_HIDE) }.as_bool())
-                {
-                    acted = true;
+                if !dismissed && !has_live_alarm {
+                    // SAFETY: Only verify true window hide; cross-band SW_HIDE may fail silently.
+                    let _ = unsafe { ShowWindowAsync(info.hwnd, SW_HIDE) };
+                    if unsafe { !IsWindowVisible(info.hwnd).as_bool() } {
+                        acted = true;
+                    }
                 }
             }
             if !round_acted {
@@ -535,7 +566,7 @@ fn button_context_score(
         let Ok(len) = (unsafe { texts.Length() }) else {
             continue;
         };
-        if len == 0 || len > 24 {
+        if len == 0 || len > 64 {
             continue;
         }
         let mut score = 0i32;
@@ -573,14 +604,23 @@ fn button_match_score(
 ) -> i32 {
     let name_clean = entry.name.replace('&', "");
     let name_trimmed = name_clean.trim();
+    let is_chrome = is_chrome_aux_auto_id(&entry.auto_id);
     if let Some(btn) = action {
+        if is_chrome {
+            return 0;
+        }
         let target_clean = btn.content.replace('&', "");
         let target = target_clean.trim();
         if target.is_empty() {
             return 0;
         }
+        let verb_bonus = if entry.auto_id.contains("Verb") || entry.auto_id.contains("Action") {
+            2
+        } else {
+            0
+        };
         if name_trimmed.eq_ignore_ascii_case(target) {
-            return 20;
+            return 20 + verb_bonus;
         }
         if btn.activation_type.eq_ignore_ascii_case("system") {
             let args_lower = btn.arguments.to_ascii_lowercase();
@@ -595,20 +635,19 @@ fn button_match_score(
                 .iter()
                 .any(|c| name_trimmed.eq_ignore_ascii_case(c))
             {
-                return 18;
+                return 18 + verb_bonus;
             }
         }
         if name_trimmed
             .to_ascii_lowercase()
             .contains(&target.to_ascii_lowercase())
-            && !entry.auto_id.eq_ignore_ascii_case("DismissButton")
         {
-            return 10;
+            return 10 + verb_bonus;
         }
         return 0;
     }
 
-    if item.is_alarm_like() {
+    if item.is_alarm_like() && !is_chrome {
         for candidate in item
             .actions
             .iter()
@@ -616,19 +655,104 @@ fn button_match_score(
             .map(|a| a.content.as_str())
             .chain(["Kapat", "Dismiss", "Stop", "Close", "Turn off"])
         {
-            if name_trimmed.eq_ignore_ascii_case(candidate.trim())
-                && !entry.auto_id.eq_ignore_ascii_case("DismissButton")
-            {
+            if name_trimmed.eq_ignore_ascii_case(candidate.trim()) {
                 return 25;
             }
         }
     }
 
-    if entry.auto_id.eq_ignore_ascii_case("DismissButton") {
+    if is_banner_close_auto_id(&entry.auto_id) {
         if item.is_alarm_like() { 5 } else { 15 }
+    } else if !item.is_alarm_like()
+        && !is_chrome
+        && (name_trimmed.eq_ignore_ascii_case("Clear")
+            || name_trimmed.eq_ignore_ascii_case("Bildirimi kapat")
+            || name_trimmed.eq_ignore_ascii_case("Close notification")
+            || name_trimmed.eq_ignore_ascii_case("Dismiss notification"))
+    {
+        12
     } else {
         0
     }
+}
+
+fn has_open_action_center() -> bool {
+    with_uia(|uia| {
+        let open = enum_shell_core_windows().into_iter().any(|hwnd| {
+            inspect_core_window(uia, hwnd, &[])
+                .is_some_and(|info| info.kind == ShellWindowKind::ActionCenter)
+        });
+        Some(open)
+    })
+    .unwrap_or(false)
+}
+
+fn expand_collapsed_action_center_groups() -> bool {
+    with_uia(|uia| {
+        let mut expanded = false;
+        for hwnd in enum_shell_core_windows() {
+            let Some(info) = inspect_core_window(uia, hwnd, &[]) else {
+                continue;
+            };
+            if info.kind != ShellWindowKind::ActionCenter {
+                continue;
+            }
+            for btn in &info.buttons {
+                // Only expand collapsed notification groups, not calendar toggles.
+                let is_group_expand = btn.auto_id.contains("Expand")
+                    || btn.auto_id.contains("Group")
+                    || btn.name.to_ascii_lowercase().contains("expand")
+                    || btn.name.to_ascii_lowercase().contains("genişlet")
+                    || btn.name.to_ascii_lowercase().contains("daha fazla")
+                    || btn.name.to_ascii_lowercase().contains("see more");
+                if !is_group_expand {
+                    continue;
+                }
+                // SAFETY: Standard UIA ExpandCollapse check/invocation on group button.
+                unsafe {
+                    if let Ok(pattern) = btn
+                        .element
+                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                            UIA_ExpandCollapsePatternId,
+                        )
+                        && pattern.CurrentExpandCollapseState().ok()
+                            == Some(ExpandCollapseState_Collapsed)
+                        && pattern.Expand().is_ok()
+                    {
+                        expanded = true;
+                    }
+                }
+            }
+        }
+        Some(expanded)
+    })
+    .unwrap_or(false)
+}
+
+fn try_clear_all_in_open_windows() -> bool {
+    with_uia(|uia| {
+        for hwnd in enum_shell_core_windows() {
+            let Some(info) = inspect_core_window(uia, hwnd, &[]) else {
+                continue;
+            };
+            if info.kind != ShellWindowKind::ActionCenter {
+                continue;
+            }
+            for btn in &info.buttons {
+                let lower = btn.name.replace('&', "").trim().to_ascii_lowercase();
+                let is_clear = btn.auto_id.contains("ClearAll")
+                    || lower == "clear all"
+                    || lower == "clear all notifications"
+                    || lower == "tümünü temizle"
+                    || lower == "bildirimleri temizle";
+                if is_clear && invoke_element(&btn.element) {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    })
+    .unwrap_or(false)
 }
 
 fn try_invoke_in_open_windows(item: &NotificationItem, action: Option<&ToastActionButton>) -> bool {
@@ -693,19 +817,36 @@ pub(crate) fn invoke_toast_action(
         return true;
     }
 
-    let needs_uia = item.is_alarm_like() || action.is_some();
-    if needs_uia {
-        crate::launcher::open_notifications();
+    let is_live = item.is_alarm_like() || crate::notifications::is_item_live(item.id);
+    if is_live {
+        let already_open = has_open_action_center();
+        if !already_open {
+            crate::launcher::open_notifications();
+        }
         let mut invoked = false;
-        for _ in 0..12 {
-            std::thread::sleep(Duration::from_millis(40));
+        let mut expanded_tried = false;
+        for step in 0..20 {
+            std::thread::sleep(Duration::from_millis(45));
             if try_invoke_in_open_windows(item, action) {
                 invoked = true;
                 std::thread::sleep(Duration::from_millis(60));
                 break;
             }
+            if step == 3 && !expanded_tried {
+                expanded_tried = true;
+                if expand_collapsed_action_center_groups() {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if try_invoke_in_open_windows(item, action) {
+                        invoked = true;
+                        std::thread::sleep(Duration::from_millis(60));
+                        break;
+                    }
+                }
+            }
         }
-        crate::launcher::dismiss_active_popup();
+        if !already_open {
+            crate::launcher::dismiss_active_popup();
+        }
         if invoked {
             return true;
         }
@@ -721,9 +862,96 @@ pub(crate) fn invoke_toast_action(
     false
 }
 
+/// Dismisses live Windows alarms cleanly and clicks Windows Action Center's Clear All
+/// when live OS notifications are present.
+pub(crate) fn clear_all_in_action_center(items: &[NotificationItem]) -> bool {
+    let mut acted = false;
+    for item in items.iter().filter(|i| i.is_alarm_like()) {
+        if try_invoke_in_open_windows(item, None) {
+            acted = true;
+        }
+    }
+    let has_live = !crate::notifications::load_live().is_empty();
+    if !has_live {
+        return acted;
+    }
+    if try_clear_all_in_open_windows() {
+        return true;
+    }
+    let already_open = has_open_action_center();
+    if !already_open {
+        crate::launcher::open_notifications();
+    }
+    let mut cleared = false;
+    for _ in 0..18 {
+        std::thread::sleep(Duration::from_millis(45));
+        for item in items.iter().filter(|i| i.is_alarm_like()) {
+            let _ = try_invoke_in_open_windows(item, None);
+        }
+        if try_clear_all_in_open_windows() {
+            cleared = true;
+            std::thread::sleep(Duration::from_millis(60));
+            break;
+        }
+    }
+    if !already_open {
+        crate::launcher::dismiss_active_popup();
+    }
+    acted || cleared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_invocation_skips_banner_dismiss_chrome_even_on_localized_label_overlap() {
+        let item = NotificationItem {
+            id: 35980,
+            app_id: "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App".to_owned(),
+            app_name: "Saat".to_owned(),
+            title: "Süre doldu".to_owned(),
+            body: "Zamanlayıcı (2)".to_owned(),
+            arrival_unix: 100,
+            image_path: None,
+            scenario: Some("alarm".to_owned()),
+            actions: vec![ToastActionButton {
+                content: "Kapat".to_owned(),
+                arguments: "?type=timer&action=dismiss".to_owned(),
+                activation_type: "background".to_owned(),
+            }],
+        };
+        let uia = unsafe {
+            let _ = ComApartment::enter();
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        };
+        if let Ok(uia) = uia
+            && let Ok(root) = unsafe { uia.GetRootElement() }
+        {
+            let close_btn = UiaButtonEntry {
+                auto_id: "DismissButton".to_owned(),
+                name: "Kapat".to_owned(),
+                element: root.clone(),
+            };
+            let verb_btn = UiaButtonEntry {
+                auto_id: "VerbButton".to_owned(),
+                name: "Kapat".to_owned(),
+                element: root,
+            };
+            let btn = &item.actions[0];
+            assert_eq!(button_match_score(&close_btn, &item, Some(btn)), 0);
+            assert!(button_match_score(&verb_btn, &item, Some(btn)) >= 20);
+            assert_eq!(button_match_score(&verb_btn, &item, None), 25);
+            assert!(is_banner_close_entry(
+                &close_btn,
+                std::slice::from_ref(&item)
+            ));
+            assert!(!is_banner_close_entry(
+                &verb_btn,
+                std::slice::from_ref(&item)
+            ));
+        }
+    }
 
     #[test]
     fn shell_window_markers_distinguish_toast_from_action_center_and_quick_settings() {

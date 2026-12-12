@@ -178,11 +178,8 @@ impl App {
                     }
                     CenterAction::ClearAll => {
                         if let Some(center) = &self.notif_center {
-                            for item in center.visible_items(&self.notif_state) {
-                                if item.is_alarm_like() {
-                                    notifications::invoke_toast_action_async(item, None);
-                                }
-                            }
+                            let visible = center.visible_items(&self.notif_state);
+                            notifications::clear_all_notifications_async(visible);
                         }
                         let latest = self
                             .notif_center
@@ -203,9 +200,7 @@ impl App {
                             .notif_center
                             .as_ref()
                             .and_then(|center| center.find_item(id));
-                        if let Some(item) = dismissed_item
-                            && item.is_alarm_like()
-                        {
+                        if let Some(item) = dismissed_item {
                             notifications::invoke_toast_action_async(item, None);
                         }
                         self.dismiss_notification_locally(id)?;
@@ -439,9 +434,7 @@ impl App {
                             .as_ref()
                             .and_then(|o| o.item(id))
                             .cloned();
-                        if let Some(item) = dismissed_item
-                            && item.is_alarm_like()
-                        {
+                        if let Some(item) = dismissed_item {
                             notifications::invoke_toast_action_async(item, None);
                         }
                         self.dismiss_notification_locally(id)?;

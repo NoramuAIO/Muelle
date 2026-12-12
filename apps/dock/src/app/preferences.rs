@@ -253,8 +253,8 @@ impl App {
         if greet {
             self.greet_companion();
         }
-        if moved {
-            // A hidden dock comes out of its new edge on every display.
+        if moved || hiding_changed {
+            // A hidden dock comes out of its edge on the active display policy.
             self.apply_edge_settings();
         }
         // Updates may have been turned on or off, and the break reminder.

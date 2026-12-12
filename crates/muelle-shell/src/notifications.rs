@@ -282,15 +282,16 @@ pub fn load_recent() -> Vec<NotificationItem> {
     merge_live_and_history(load_live(), &default_history_path())
 }
 
+/// Returns whether notification `id` still exists in Windows' live `wpndatabase.db`.
+#[must_use]
+pub fn is_item_live(id: i64) -> bool {
+    load_live().iter().any(|item| item.id == id)
+}
+
 /// Suppresses Windows' native duplicate `ToastCenter` banner when Muelle's custom
 /// toasts are enabled.
 pub fn suppress_native_toast_banner(live_items: &[NotificationItem], has_live_alarm: bool) -> bool {
     crate::notifications_uia::suppress_native_toast_banner(live_items, has_live_alarm)
-}
-
-/// Restores default window clipping on any hidden native toast banner window cleanly.
-pub fn restore_native_toast_region() {
-    crate::notifications_uia::restore_clipped_banner();
 }
 
 /// Invokes a real toast action or alarm dismiss button via Windows UI Automation.
@@ -304,6 +305,15 @@ pub fn invoke_toast_action_async(item: NotificationItem, action: Option<ToastAct
         .name("muelle-toast-action".to_owned())
         .spawn(move || {
             let _ = crate::notifications_uia::invoke_toast_action(&item, action.as_ref());
+        });
+}
+
+/// Clears live Windows notifications (and alarm banners) asynchronously in Action Center.
+pub fn clear_all_notifications_async(items: Vec<NotificationItem>) {
+    let _ = std::thread::Builder::new()
+        .name("muelle-toast-clear".to_owned())
+        .spawn(move || {
+            let _ = crate::notifications_uia::clear_all_in_action_center(&items);
         });
 }
 

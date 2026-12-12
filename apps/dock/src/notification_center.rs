@@ -60,7 +60,8 @@ use crate::{
 
 pub(crate) const POPUP_EVENT: u32 = WM_APP + 120;
 pub(crate) const NOTIFS_READY: u32 = WM_APP + 121;
-pub(crate) const FOCUS_TIMER: usize = 21;
+// Must not collide with `app::weather::TIMER` (21) or `app::clock_widget::TIMER` (27) on `App::input`.
+pub(crate) const FOCUS_TIMER: usize = 28;
 
 pub(crate) const ACTION_CLOSE: isize = -1;
 const ACTION_CANCEL_PRESS: isize = -2;

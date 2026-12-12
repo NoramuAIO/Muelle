@@ -608,6 +608,7 @@ impl App {
             || self.hidden_icons.is_some()
             || self.accessory_widget.is_some()
             || self.task_view.is_some()
+            || self.start_menu.is_some()
     }
 }
 
@@ -1272,5 +1273,40 @@ mod backdrop_tests {
         }
         assert!(!BACKDROP_PENDING.load(Ordering::Relaxed));
         Ok(())
+    }
+
+    #[test]
+    fn app_input_timer_ids_do_not_collide() {
+        let ids = [
+            REFRESH_TIMER,
+            SYNC_TIMER,
+            TASKBAR_TIMER,
+            TRIM_TIMER,
+            BIN_TIMER,
+            HIDE_TIMER,
+            PINS_TIMER,
+            SPRING_TIMER,
+            SWITCHER_TIMER,
+            FULLSCREEN_TIMER,
+            UPDATE_TIMER,
+            PREVIEW_TIMER,
+            MASCOT_TIMER,
+            EDGE_TIMER,
+            ASSETS_TIMER,
+            DRAG_TIMER,
+            LEAVE_TIMER,
+            super::super::COMPANION_TIMER,
+            super::super::weather::TIMER,
+            BREAK_TIMER,
+            WELCOME_TIMER,
+            CONFIGS_TIMER,
+            super::super::clock_widget::TIMER,
+            crate::notification_center::FOCUS_TIMER,
+            crate::toast_notifications::TICK_TIMER,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            assert!(seen.insert(id), "duplicate timer ID {id}");
+        }
     }
 }

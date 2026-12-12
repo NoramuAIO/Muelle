@@ -8,7 +8,7 @@ use muelle_shell::{power, tracker::WindowTracker};
 use std::{collections::HashMap, time::Instant};
 use windows::{
     Win32::{
-        Foundation::{HWND, POINT},
+        Foundation::{HWND, POINT, RECT},
         System::WinRT::{
             Composition::ICompositorDesktopInterop, CreateDispatcherQueueController, DQTAT_COM_STA,
             DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
@@ -761,4 +761,33 @@ fn automatic_hide_and_transient_reveal_retries_respect_card_holds() {
     assert!(!super::should_retry_refused_reveal(
         true, false, true, true, true, true
     ));
+    assert!(super::should_clear_stale_hover_on_reveal(true, 1.0, true));
+    assert!(!super::should_clear_stale_hover_on_reveal(true, 0.0, true));
+    assert!(!super::should_clear_stale_hover_on_reveal(false, 1.0, true));
+}
+
+#[test]
+#[ignore = "Hidden test-owned HWND reveal only; no pointer, foreground, taskbar or settings changes"]
+fn reveal_dock_recovers_from_stale_hover_while_hidden() -> Result<()> {
+    let _queue = queue()?;
+    let mut fixture = Fixture::new()?;
+    let app = &mut fixture.app;
+    app.config.auto_hide = true;
+    app.slide = Spring::at(1.0, app.config.dock_auto_hide_speed.omega());
+    app.hovering = true;
+    let screen = app.dock_monitor().map(|m| m.screen).unwrap_or(RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    });
+    app.dock_display = Some(screen);
+    let corner = POINT {
+        x: screen.left + 8,
+        y: screen.bottom - 1,
+    };
+    app.reveal_dock(corner, screen)?;
+    assert_eq!(app.slide.target, 0.0);
+    assert!(!app.hovering);
+    Ok(())
 }

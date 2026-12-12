@@ -223,6 +223,7 @@ impl ToastWatch {
                             })
                             .cloned()
                             .collect();
+                        let alarm_started = !fresh.is_empty() && alarm_now;
                         if !fresh.is_empty() {
                             fresh.sort_by_key(|i| i.id);
                             if seen.len() > MAX_SEEN_IDS {
@@ -234,12 +235,14 @@ impl ToastWatch {
                                 last_arrival = last_arrival.max(item.arrival_unix);
                             }
                             suppress_retries = 16;
+                        } else if alarm_started {
+                            suppress_retries = suppress_retries.max(16);
                         }
                         // Suppress Windows' native banner BEFORE expensive icon disk lookups.
-                        if alarm_now || suppress_retries > 0 {
+                        if suppress_retries > 0 {
                             let suppressed =
                                 notifications::suppress_native_toast_banner(&latest, alarm_now);
-                            if suppressed && !alarm_now && suppress_retries > 4 {
+                            if suppressed && suppress_retries > 4 {
                                 suppress_retries = 4;
                             } else {
                                 suppress_retries = suppress_retries.saturating_sub(1);
@@ -266,12 +269,12 @@ impl ToastWatch {
                                 }
                             }
                         }
-                    } else if suppress_retries > 0 || has_live_alarm {
+                    } else if suppress_retries > 0 {
                         let suppressed = notifications::suppress_native_toast_banner(
                             &last_live_items,
                             has_live_alarm,
                         );
-                        if suppressed && !has_live_alarm && suppress_retries > 4 {
+                        if suppressed && suppress_retries > 4 {
                             suppress_retries = 4;
                         } else {
                             suppress_retries = suppress_retries.saturating_sub(1);
@@ -282,7 +285,6 @@ impl ToastWatch {
                 unsafe {
                     let _ = FindCloseChangeNotification(handle);
                 }
-                notifications::restore_native_toast_region();
             })
             .ok()?;
         Some(Self { stopped })

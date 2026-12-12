@@ -206,6 +206,14 @@ pub fn retry_on_move(target: Target) {
     }
 }
 
+pub fn retry_dock_monitors() {
+    let mut edges = lock();
+    if matches!(edges.target, Some(Target::Dock(_))) {
+        edges.target = None;
+        edges.entered = None;
+    }
+}
+
 pub struct EdgeWatch {
     thread: u32,
     join: Option<JoinHandle<()>>,

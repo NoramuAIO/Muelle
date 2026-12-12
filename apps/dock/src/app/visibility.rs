@@ -90,14 +90,6 @@ impl App {
                 self.smart_hidden,
                 self.start_hidden,
             );
-        if hidden
-            && !self.start_hidden
-            && !self.weather_holds_open()
-            && !self.dock_clock_holds_open()
-            && let Some(pointer) = self.pointer_window_at_cursor()
-        {
-            let _ = self.adopt_card_hover(pointer);
-        }
         if hidden && let Some(until) = self.peek_until {
             // Out for an app asking for attention: hide once its bounce is
             // over. Other paths can re-arm the timer sooner; it waits again.
@@ -350,6 +342,14 @@ impl App {
     }
 
     pub(super) fn reveal_dock(&mut self, point: POINT, screen: RECT) -> Result<()> {
+        if should_clear_stale_hover_on_reveal(
+            self.config.hides_automatically(),
+            self.slide.target,
+            self.hovering,
+        ) {
+            // Never let a stale hover flag strand an auto-hidden dock from edge reveal.
+            self.hovering = false;
+        }
         // SAFETY: Read-only mouse button state.
         let mouse_down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
             .into_iter()
@@ -657,6 +657,9 @@ impl App {
                 self.fullscreen = previous;
                 return Err(error);
             }
+            if !fullscreen && self.config.hides_automatically() {
+                edge_watch::retry_dock_monitors();
+            }
         }
         if !fullscreen && !self.start_hidden && (!bar_fullscreen || self.menubar.is_none()) {
             // SAFETY: This UI thread owns the timer.
@@ -711,6 +714,15 @@ const fn should_arm_edge_hide(
     slide_target: f32,
 ) -> bool {
     auto_hiding && !dock_hovering && !weather_holds_open && !clock_holds_open && slide_target == 0.0
+}
+
+#[must_use]
+const fn should_clear_stale_hover_on_reveal(
+    auto_hiding: bool,
+    slide_target: f32,
+    hovering: bool,
+) -> bool {
+    auto_hiding && slide_target == 1.0 && hovering
 }
 
 #[must_use]

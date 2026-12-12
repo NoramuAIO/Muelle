@@ -9,8 +9,8 @@ use windows::{
         Composition::{ContainerVisual, Desktop::DesktopWindowTarget, Visual},
     },
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
@@ -452,6 +452,14 @@ fn create(r: RECT) -> Result<HWND> {
             DWMWA_USE_HOSTBACKDROPBRUSH,
             (&raw const enable).cast(),
             size_of::<BOOL>() as u32,
+        );
+        // Suppress default DWM window outline so the clock rim matches the Dock glass rim cleanly.
+        let border_none = COLORREF(0xffff_fffe);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const border_none).cast(),
+            size_of::<COLORREF>() as u32,
         );
         Ok(hwnd)
     }

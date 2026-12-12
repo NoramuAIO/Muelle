@@ -108,6 +108,16 @@ copia la sección de la versión que se publica a la release de GitHub.
   on transient reveal refusals, and deferred `MenuBar` `Automatic` work-area
   clearance until its slide-down animation completes while keeping the bar open
   above active shell popups.
+- Fixed Notification Center's Focus countdown timer (`FOCUS_TIMER`) colliding
+  with Weather polling on ID `21`, prevented UIA action invocation from matching
+  localized banner close (`DismissButton`) chrome instead of toast verb actions,
+  replaced the no-op DirectComposition GDI region clip with honest Win11
+  banner `DismissButton` UIA dismissal and live Action Center sync for
+  Clear All / individual dismiss actions (supporting collapsed groups,
+  `SplitButton`, `SetFocus` retry, and checking whether Action Center is already
+  open before sending `Win+N`), suppressed `DWMWA_BORDER_COLOR` on Dock Clock,
+  and fixed `Automatic` edge reveal recovery across fullscreen exits and stale
+  hover states.
 
 ### Español
 
@@ -206,6 +216,16 @@ copia la sección de la versión que se publica a la release de GitHub.
   las tarjetas de Clima o Reloj, rearmado `EdgeWatch` tras rechazos transitorios
   y diferida la reserva de espacio en modo `Automático` de la barra superior
   hasta terminar su animación de entrada manteniéndola visible sobre sus popups.
+- Corregida la colisión del temporizador Focus del Centro de Notificaciones
+  (`FOCUS_TIMER`) con el del Clima (`21`), evitado que UIA pulse el botón `X`
+  de cierre de banner en lugar del botón de acción (`VerbButton`) en idiomas
+  como turco, sustituido el recorte GDI ineficaz en DirectComposition por cierre
+  limpio vía UIA `DismissButton` y sincronización con el Centro de Actividades
+  al descartar o limpiar notificaciones (con soporte de grupos contraídos,
+  `SplitButton`, reintento con `SetFocus` y detección previa de `Win+N`),
+  suprimido `DWMWA_BORDER_COLOR` en el Reloj del Dock y mejorada la recuperación
+  del modo `Automático` tras salir de pantalla completa o de estados de foco
+  antiguos.
 
 ## [0.1.31]
 
