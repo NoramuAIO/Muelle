@@ -279,9 +279,7 @@ impl App {
             ..Metrics::DEFAULT
         }
         .scaled(scale);
-        let theme = Theme::new(key.look)
-            .with_glass_opacity(self.detailed.dock.glass_opacity)
-            .with_hiding_style(key.hiding_bg.map(|[r, g, b]| (r, g, b)), key.hiding_opacity);
+        let theme = key.dock_style().theme();
         let px = |logical: f32| (logical * scale).round();
         let screen = monitor.screen;
         let screen_width = (screen.right - screen.left) as f32;

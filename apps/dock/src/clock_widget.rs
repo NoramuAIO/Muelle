@@ -10,6 +10,7 @@ use windows::{
     },
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
@@ -24,14 +25,13 @@ use windows::{
             },
         },
     },
-    core::{HSTRING, Interface, w},
+    core::{BOOL, HSTRING, Interface, w},
 };
 use windows_numerics::{Vector2, Vector3};
 
 use crate::{
-    appearance::Look,
     gfx::{Gfx, Ink, LabelBrush},
-    scene::Theme,
+    scene::DockStyle,
     weather::{Key as WeatherKey, Placement},
 };
 
@@ -41,7 +41,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 pub struct Key {
     pub placement: Placement,
     pub screen: RECT,
-    pub look: Look,
+    pub style: DockStyle,
     pub scale: f32,
     pub revision: u64,
 }
@@ -66,7 +66,7 @@ impl Key {
             && self.placement.edge == other.placement.edge
             && self.placement.anchor == other.placement.anchor
             && self.placement.standalone == other.placement.standalone
-            && self.look == other.look
+            && self.style == other.style
             && self.scale == other.scale
             && self.revision == other.revision
     }
@@ -341,13 +341,15 @@ fn close_tree(root: &ContainerVisual) {
 fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     let r = key.placement.bounds;
     let (width, height) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-    let theme = Theme::new(key.look);
-    let ink = if theme.light { Ink::Dark } else { Ink::Light };
+    let style = key.style;
+    let theme = style.theme();
+    let dark_ink = style.prefers_dark_ink();
+    let ink = if dark_ink { Ink::Dark } else { Ink::Light };
     let container = gfx.compositor.CreateContainerVisual()?;
     container.SetSize(Vector2::new(width, height))?;
 
     if key.placement.standalone {
-        let radius = (height.min(width) * 0.5).min(24.0 * key.scale);
+        let radius = style.corner_radius(height.min(width), key.scale);
         let pod = theme.dock_capsule(
             gfx,
             Vector2::new(width, height),
@@ -356,52 +358,6 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             key.placement.edge,
         )?;
         container.Children()?.InsertAtTop(&pod)?;
-    } else {
-        let radius = (height.min(width) * 0.28).min(15.0 * key.scale);
-        let round = gfx.compositor.CreateRoundedRectangleGeometry()?;
-        round.SetSize(Vector2::new(width, height))?;
-        round.SetCornerRadius(Vector2::new(radius, radius))?;
-        container.SetClip(&gfx.compositor.CreateGeometricClipWithGeometry(&round)?)?;
-
-        let fill = gfx.compositor.CreateSpriteVisual()?;
-        fill.SetSize(Vector2::new(width, height))?;
-        let bg = if theme.light {
-            Color {
-                A: 34,
-                R: 255,
-                G: 255,
-                B: 255,
-            }
-        } else {
-            Color {
-                A: 26,
-                R: 255,
-                G: 255,
-                B: 255,
-            }
-        };
-        fill.SetBrush(&gfx.compositor.CreateColorBrushWithColor(bg)?)?;
-        container.Children()?.InsertAtTop(&fill)?;
-
-        let rim_geo = gfx.compositor.CreateRoundedRectangleGeometry()?;
-        rim_geo.SetOffset(Vector2::new(0.5, 0.5))?;
-        rim_geo.SetSize(Vector2::new(
-            (width - 1.0).max(1.0),
-            (height - 1.0).max(1.0),
-        ))?;
-        rim_geo.SetCornerRadius(Vector2::new(radius, radius))?;
-        let rim_shape = gfx.compositor.CreateSpriteShapeWithGeometry(&rim_geo)?;
-        rim_shape.SetStrokeBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
-            A: if theme.light { 58 } else { 42 },
-            R: 255,
-            G: 255,
-            B: 255,
-        })?)?;
-        rim_shape.SetStrokeThickness(1.0)?;
-        let rim = gfx.compositor.CreateShapeVisual()?;
-        rim.SetSize(Vector2::new(width, height))?;
-        rim.Shapes()?.Append(&rim_shape)?;
-        container.Children()?.InsertAtTop(&rim)?;
     }
 
     let pad = if key.placement.standalone {
@@ -423,10 +379,10 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
 
         let div = gfx.compositor.CreateSpriteVisual()?;
         div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
-            A: if theme.light { 36 } else { 42 },
-            R: if theme.light { 24 } else { 255 },
-            G: if theme.light { 28 } else { 255 },
-            B: if theme.light { 36 } else { 255 },
+            A: if dark_ink { 36 } else { 42 },
+            R: if dark_ink { 24 } else { 255 },
+            G: if dark_ink { 28 } else { 255 },
+            B: if dark_ink { 36 } else { 255 },
         })?)?;
         div.SetSize(Vector2::new((cw - 14.0 * u).max(8.0), (1.0 * u).max(1.0)))?;
         div.SetOffset(Vector3::new(pad + 7.0 * u, pad + top_band.round(), 0.0))?;
@@ -488,6 +444,15 @@ fn create(r: RECT) -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        // Required on Windows 11 so HostBackdropBrush samples the desktop wallpaper
+        // identically to the main Dock bar instead of falling back to black.
+        let enable = BOOL::from(true);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&raw const enable).cast(),
+            size_of::<BOOL>() as u32,
+        );
         Ok(hwnd)
     }
 }
@@ -544,4 +509,42 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{Look, Material};
+
+    #[test]
+    fn dock_style_tracks_background_opacity_radius_and_ink_luminance() {
+        let dark_glass = DockStyle {
+            look: Look {
+                material: Material::LiquidGlass,
+                light: false,
+                glass: true,
+            },
+            corner_radius_px: 20.0,
+            glass_opacity: 0.75,
+            hiding_bg: None,
+            hiding_opacity: None,
+        };
+        assert!(!dark_glass.prefers_dark_ink());
+        assert_eq!(dark_glass.corner_radius(64.0, 1.5), 30.0);
+
+        let bright_custom = DockStyle {
+            hiding_bg: Some([245, 248, 250]),
+            hiding_opacity: Some(80),
+            ..dark_glass
+        };
+        assert!(bright_custom.prefers_dark_ink());
+        assert_eq!(bright_custom.theme().group_style().fill.R, 245);
+
+        let faint_custom = DockStyle {
+            hiding_bg: Some([245, 248, 250]),
+            hiding_opacity: Some(15),
+            ..dark_glass
+        };
+        assert!(!faint_custom.prefers_dark_ink());
+    }
 }

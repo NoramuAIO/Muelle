@@ -284,8 +284,13 @@ pub fn load_recent() -> Vec<NotificationItem> {
 
 /// Suppresses Windows' native duplicate `ToastCenter` banner when Muelle's custom
 /// toasts are enabled.
-pub fn suppress_native_toast_banner(has_live_alarm: bool) -> bool {
-    crate::notifications_uia::suppress_native_toast_banner(has_live_alarm)
+pub fn suppress_native_toast_banner(live_items: &[NotificationItem], has_live_alarm: bool) -> bool {
+    crate::notifications_uia::suppress_native_toast_banner(live_items, has_live_alarm)
+}
+
+/// Restores default window clipping on any hidden native toast banner window cleanly.
+pub fn restore_native_toast_region() {
+    crate::notifications_uia::restore_clipped_banner();
 }
 
 /// Invokes a real toast action or alarm dismiss button via Windows UI Automation.
@@ -455,6 +460,12 @@ fn extract_toast_actions(trimmed: &str, lower: &str) -> Vec<ToastActionButton> {
         };
         let tag = &trimmed[start..=start + rel_end];
         let tag_lower = &lower[start..=start + rel_end];
+        let is_context_menu = xml_attr(tag, tag_lower, "placement")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("contextmenu"));
+        if is_context_menu {
+            cursor = start + rel_end + 1;
+            continue;
+        }
         let activation_type = xml_attr(tag, tag_lower, "activationtype")
             .map(|v| decode_xml_entities(&v).trim().to_ascii_lowercase())
             .filter(|v| !v.is_empty())

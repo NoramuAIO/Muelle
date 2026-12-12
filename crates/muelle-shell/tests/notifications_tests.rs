@@ -239,3 +239,27 @@ fn parses_alarm_scenario_looping_audio_and_action_buttons_and_skips_caching_alar
     assert_eq!(merged[0].id, 101);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parser_skips_context_menu_actions_and_keeps_system_dismiss_actions() {
+    let xml = br#"<toast>
+ <visual>
+  <binding template="ToastGeneric">
+   <text>Microsoft Defender summary</text>
+   <text>No threats found</text>
+  </binding>
+ </visual>
+ <actions>
+  <action activationType="protocol" placement="contextMenu" arguments="windowsdefender://settings" content="See fewer notifications"/>
+  <action activationType="system" content="Dismiss" arguments="dismiss"/>
+  <action activationType="protocol" arguments="windowsdefender://history" content="View details"/>
+ </actions>
+</toast>"#;
+    let Some(parsed) = parse_toast_payload(xml) else {
+        panic!("expected toast XML to parse");
+    };
+    assert_eq!(parsed.actions.len(), 2);
+    assert_eq!(parsed.actions[0].content, "Dismiss");
+    assert_eq!(parsed.actions[0].activation_type, "system");
+    assert_eq!(parsed.actions[1].content, "View details");
+}

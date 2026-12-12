@@ -665,6 +665,18 @@ struct StageKey {
     entries: Vec<Entry>,
 }
 
+impl StageKey {
+    pub(super) fn dock_style(&self) -> crate::scene::DockStyle {
+        crate::scene::DockStyle {
+            look: self.look,
+            corner_radius_px: f32::from_bits(self.corner_radius_bits),
+            glass_opacity: f32::from_bits(self.glass_opacity_bits),
+            hiding_bg: self.hiding_bg,
+            hiding_opacity: self.hiding_opacity,
+        }
+    }
+}
+
 /// Where the Alt+Tab selection is believed to be.
 struct SwitcherFollow {
     /// The windows the switcher lists, in its order.

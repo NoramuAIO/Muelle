@@ -185,7 +185,7 @@ impl App {
         let key = Key {
             placement,
             screen: stage.key.screen,
-            look: stage.key.look,
+            style: stage.key.dock_style(),
             scale: stage.scale,
             revision: self.dock_clock.revision,
         };
@@ -331,7 +331,7 @@ impl App {
             items,
             anchor,
             placement,
-            look: card.key.look,
+            look: card.key.style.look,
         })))
     }
 

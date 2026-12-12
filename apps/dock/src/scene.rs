@@ -304,6 +304,78 @@ impl Theme {
     }
 }
 
+/// Complete Dock visual configuration shared by Dock scenes, Dock Clock, and
+/// standalone Weather capsules so edge widgets inherit opacity, corner radius,
+/// and custom hiding backgrounds identically.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DockStyle {
+    pub look: Look,
+    pub corner_radius_px: f32,
+    pub glass_opacity: f32,
+    pub hiding_bg: Option<[u8; 3]>,
+    pub hiding_opacity: Option<u8>,
+}
+
+impl Default for DockStyle {
+    fn default() -> Self {
+        Self {
+            look: Look {
+                material: crate::appearance::Material::Standard,
+                light: false,
+                glass: false,
+            },
+            corner_radius_px: 24.0,
+            glass_opacity: 1.0,
+            hiding_bg: None,
+            hiding_opacity: None,
+        }
+    }
+}
+
+impl DockStyle {
+    #[cfg(test)]
+    #[must_use]
+    pub const fn from_look(look: Look) -> Self {
+        Self {
+            look,
+            corner_radius_px: 24.0,
+            glass_opacity: 1.0,
+            hiding_bg: None,
+            hiding_opacity: None,
+        }
+    }
+
+    #[must_use]
+    pub fn theme(self) -> Theme {
+        Theme::new(self.look)
+            .with_glass_opacity(self.glass_opacity)
+            .with_hiding_style(
+                self.hiding_bg.map(|[r, g, b]| (r, g, b)),
+                self.hiding_opacity,
+            )
+    }
+
+    #[must_use]
+    pub fn corner_radius(self, height: f32, scale: f32) -> f32 {
+        (self.corner_radius_px * scale).clamp(0.0, height * 0.5)
+    }
+
+    #[must_use]
+    pub fn prefers_dark_ink(self) -> bool {
+        let theme = self.theme();
+        if let Some([r, g, b]) = self.hiding_bg {
+            let effective_alpha = self.hiding_opacity.map_or(theme.tint.A, |pct| {
+                ((f32::from(pct.min(100)) / 100.0) * 255.0).round() as u8
+            });
+            if effective_alpha >= 110 || !self.look.glass {
+                let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+                return luma >= 148.0;
+            }
+        }
+        self.look.light
+    }
+}
+
 /// The material is shared so dock and preview panels follow the same theme
 /// and opaque fallback when Windows transparency is disabled.
 struct GlassSurface {

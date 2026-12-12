@@ -1,8 +1,7 @@
 use super::{Placement, WidgetAnchor};
 use crate::{
-    appearance::Look,
     gfx::{Gfx, Ink, LabelBrush, WeatherGlyph},
-    scene::Theme,
+    scene::DockStyle,
 };
 use anyhow::Result;
 use std::sync::OnceLock;
@@ -13,6 +12,7 @@ use windows::{
     },
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
@@ -27,7 +27,7 @@ use windows::{
             },
         },
     },
-    core::{HSTRING, Interface, w},
+    core::{BOOL, HSTRING, Interface, w},
 };
 use windows_numerics::{Vector2, Vector3};
 const WM_MOUSELEAVE: u32 = 0x02A3; // Not exported by this Windows metadata version.
@@ -36,7 +36,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3; // Not exported by this Windows metadata vers
 pub struct Key {
     pub placement: Placement,
     pub screen: RECT,
-    pub look: Look,
+    pub style: DockStyle,
     pub scale: f32,
     pub revision: u64,
     pub language: muelle_config::Language,
@@ -170,6 +170,7 @@ impl Key {
             && self.placement.edge == other.placement.edge
             && self.placement.anchor == other.placement.anchor
             && self.placement.standalone == other.placement.standalone
+            && (!self.placement.standalone || self.style == other.style)
             && self.scale == other.scale
             && self.revision == other.revision
             && self.language == other.language
@@ -514,8 +515,8 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
         0.0
     };
     if key.placement.standalone {
-        let outer_radius = (outer_h.min(outer_w) * 0.5).min(24.0 * key.scale);
-        let pod = Theme::new(key.look).dock_capsule(
+        let outer_radius = key.style.corner_radius(outer_h.min(outer_w), key.scale);
+        let pod = key.style.theme().dock_capsule(
             gfx,
             Vector2::new(outer_w, outer_h),
             outer_radius,
@@ -691,6 +692,13 @@ fn create(r: RECT) -> Result<HWND> {
             None,
         )?;
         crate::menu::apply_popup_frame(hwnd);
+        let enable = BOOL::from(true);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&raw const enable).cast(),
+            size_of::<BOOL>() as u32,
+        );
         Ok(hwnd)
     }
 }
@@ -754,7 +762,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appearance::Material;
+    use crate::appearance::{Look, Material};
     use windows::{
         UI::Composition::{CompositionBackdropBrush, SpriteVisual},
         Win32::{
@@ -825,11 +833,11 @@ mod tests {
                                     right: -30000,
                                     bottom: -30000,
                                 },
-                                look: Look {
+                                style: DockStyle::from_look(Look {
                                     material,
                                     light,
                                     glass,
-                                },
+                                }),
                                 scale,
                                 revision: 0,
                                 language: muelle_config::Language::Es,

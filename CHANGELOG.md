@@ -95,6 +95,14 @@ copia la sección de la versión que se publica a la release de GitHub.
   `dockRight`, `farRight`) via `weatherPosition` and `dockClockPosition` for
   both the Weather card and the Dock Clock in Settings, `configs/dock.json`,
   and Dock context menus.
+- Fixed Notification Center button clicks being canceled by synthetic
+  `WM_CAPTURECHANGED` on `ReleaseCapture()`, prevented card-interior clicks
+  from closing Notification Center, filtered `placement="contextMenu"` toast
+  actions, handled `system`/`foreground` toast buttons reliably (closing
+  clicked banners cleanly), improved Windows 11 `FlexibleToastView` / Clock
+  alarm banner suppression, and synced the Dock Clock card (`DockStyle`,
+  `DWMWA_USE_HOSTBACKDROPBRUSH`, glass opacity, corner radius, hiding colors,
+  and ink contrast) to match the Dock background.
 
 ### Español
 
@@ -183,6 +191,12 @@ copia la sección de la versión que se publica a la release de GitHub.
   (`farLeft`, `dockLeft`, `dockRight`, `farRight`) mediante `weatherPosition` y
   `dockClockPosition` tanto para la tarjeta del Clima como para el Reloj en
   Ajustes, `configs/dock.json` y los menús contextuales del Dock.
+- Corregidos el cierre accidental del Centro de Notificaciones al soltar el
+  ratón (`WM_CAPTURECHANGED`), los clics sobre botones interactivos
+  (`system`/`foreground`/alarmas) y el filtrado de acciones `contextMenu` en
+  avisos, reforzada la supresión de banners nativos de Windows 11 (incluido
+  Reloj), y sincronizado el estilo del Reloj del Dock (`DockStyle` y
+  `DWMWA_USE_HOSTBACKDROPBRUSH`) con el fondo del Dock.
 
 ## [0.1.31]
 

@@ -585,11 +585,11 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
             right: -30000,
             bottom: -30000,
         },
-        look: Look {
+        style: crate::scene::DockStyle::from_look(Look {
             material: Material::Standard,
             light: false,
             glass: false,
-        },
+        }),
         scale: 1.0,
         revision: 0,
         language: muelle_config::Language::En,

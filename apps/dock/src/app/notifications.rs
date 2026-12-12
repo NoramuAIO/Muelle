@@ -141,6 +141,11 @@ impl App {
             DecodedEvent::Close => {
                 self.notif_center = None;
             }
+            DecodedEvent::CancelPress => {
+                if let Some(center) = &mut self.notif_center {
+                    center.cancel_press();
+                }
+            }
             DecodedEvent::Scroll(delta) => {
                 if let Some(center) = &mut self.notif_center {
                     center.scroll(delta)?;
@@ -217,7 +222,8 @@ impl App {
                             let closes_item =
                                 btn.arguments.to_ascii_lowercase().contains("dismiss")
                                     || btn.arguments.to_ascii_lowercase().contains("snooze")
-                                    || btn.activation_type.eq_ignore_ascii_case("background");
+                                    || btn.activation_type.eq_ignore_ascii_case("background")
+                                    || btn.activation_type.eq_ignore_ascii_case("system");
                             if closes_item {
                                 self.dismiss_notification_locally(id)?;
                             }
@@ -451,9 +457,15 @@ impl App {
                         }
                         let closes_item = btn.arguments.to_ascii_lowercase().contains("dismiss")
                             || btn.arguments.to_ascii_lowercase().contains("snooze")
-                            || btn.activation_type.eq_ignore_ascii_case("background");
+                            || btn.activation_type.eq_ignore_ascii_case("background")
+                            || btn.activation_type.eq_ignore_ascii_case("system");
                         if closes_item {
                             self.dismiss_notification_locally(id)?;
+                        } else if let Some(overlay) = &mut self.toast_overlay
+                            && !overlay.dismiss(&self.gfx, id)?
+                        {
+                            self.toast_overlay = None;
+                            crate::toast_notifications::arm_timer(self.input, false);
                         }
                     }
                     Some(crate::toast_notifications::ToastAction::DismissAll) => {
@@ -472,7 +484,7 @@ impl App {
                                 bar: bar.bounds(),
                             }));
                         }
-                        return Ok(Some(Outside::Open("ms-settings:notifications".into())));
+                        return self.open_notification_center_from_dock();
                     }
                     None => {}
                 }

@@ -148,7 +148,8 @@ impl ToastWatch {
                     .filter(|n| n.is_alarm_like())
                     .map(|n| n.id)
                     .collect();
-                let mut suppress_retries: u8 = if live_alarm_ids.is_empty() { 0 } else { 4 };
+                let mut last_live_items: Vec<NotificationItem> = initial;
+                let mut suppress_retries: u8 = if live_alarm_ids.is_empty() { 0 } else { 16 };
                 let mut idle_alarm_polls: u8 = 0;
                 let mut last_fp = read_db_wal_fingerprint(&dir);
 
@@ -164,16 +165,21 @@ impl ToastWatch {
                     return;
                 };
                 while !stop_flag.load(Ordering::Acquire) {
+                    let has_live_alarm = !live_alarm_ids.is_empty();
+                    let wait_ms = if suppress_retries > 0 || has_live_alarm {
+                        25
+                    } else {
+                        100
+                    };
                     // Bounded wait catches both directory change events and open SQLite WAL
                     // appends that bypass NTFS directory mtime notifications.
                     // SAFETY: Valid notification handle for this thread's watch loop.
-                    let wait = unsafe { WaitForSingleObject(handle, 120) };
+                    let wait = unsafe { WaitForSingleObject(handle, wait_ms) };
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
                     let signaled = wait.0 == 0;
                     if signaled {
-                        thread::sleep(Duration::from_millis(45));
                         // SAFETY: Re-arm directory change notification handle.
                         unsafe {
                             let _ = FindNextChangeNotification(handle);
@@ -181,7 +187,6 @@ impl ToastWatch {
                     }
                     let fp = read_db_wal_fingerprint(&dir);
                     let db_changed = signaled || fp != last_fp;
-                    let has_live_alarm = !live_alarm_ids.is_empty();
                     if !db_changed && suppress_retries == 0 && !has_live_alarm {
                         continue;
                     }
@@ -192,7 +197,7 @@ impl ToastWatch {
                         true
                     } else if has_live_alarm {
                         idle_alarm_polls = idle_alarm_polls.wrapping_add(1);
-                        idle_alarm_polls >= 4
+                        idle_alarm_polls >= 16
                     } else {
                         false
                     };
@@ -211,11 +216,12 @@ impl ToastWatch {
                             .collect();
 
                         let mut fresh: Vec<NotificationItem> = latest
-                            .into_iter()
+                            .iter()
                             .filter(|item| {
                                 !seen.contains(&item.id)
                                     && (item.id > last_id || item.arrival_unix > last_arrival)
                             })
+                            .cloned()
                             .collect();
                         if !fresh.is_empty() {
                             fresh.sort_by_key(|i| i.id);
@@ -227,16 +233,21 @@ impl ToastWatch {
                                 last_id = last_id.max(item.id);
                                 last_arrival = last_arrival.max(item.arrival_unix);
                             }
-                            warm_app_icons(&fresh);
-                            suppress_retries = 4;
+                            suppress_retries = 16;
                         }
+                        // Suppress Windows' native banner BEFORE expensive icon disk lookups.
                         if alarm_now || suppress_retries > 0 {
-                            let suppressed = notifications::suppress_native_toast_banner(alarm_now);
-                            if suppressed && !alarm_now {
-                                suppress_retries = 0;
+                            let suppressed =
+                                notifications::suppress_native_toast_banner(&latest, alarm_now);
+                            if suppressed && !alarm_now && suppress_retries > 4 {
+                                suppress_retries = 4;
                             } else {
                                 suppress_retries = suppress_retries.saturating_sub(1);
                             }
+                        }
+                        last_live_items = latest;
+                        if !fresh.is_empty() {
+                            warm_app_icons(&fresh);
                         }
                         if !fresh.is_empty() || alarm_removed {
                             let update = ToastWatchUpdate { fresh, live_ids };
@@ -256,10 +267,12 @@ impl ToastWatch {
                             }
                         }
                     } else if suppress_retries > 0 || has_live_alarm {
-                        let suppressed =
-                            notifications::suppress_native_toast_banner(has_live_alarm);
-                        if suppressed && !has_live_alarm {
-                            suppress_retries = 0;
+                        let suppressed = notifications::suppress_native_toast_banner(
+                            &last_live_items,
+                            has_live_alarm,
+                        );
+                        if suppressed && !has_live_alarm && suppress_retries > 4 {
+                            suppress_retries = 4;
                         } else {
                             suppress_retries = suppress_retries.saturating_sub(1);
                         }
@@ -269,6 +282,7 @@ impl ToastWatch {
                 unsafe {
                     let _ = FindCloseChangeNotification(handle);
                 }
+                notifications::restore_native_toast_region();
             })
             .ok()?;
         Some(Self { stopped })
@@ -1107,5 +1121,24 @@ mod tests {
         assert!(contains(toast.action_rects[0].0, hit_dismiss));
         assert!(contains(toast.card_rect, hit_card));
         assert!(!contains(toast.close_rect, hit_card));
+
+        let hit = |p: POINT| -> Option<ToastAction> {
+            if contains(toast.close_rect, p) {
+                Some(ToastAction::DismissToast(toast.item.id))
+            } else if let Some((_, act)) = toast.action_rects.iter().find(|(r, _)| contains(*r, p))
+            {
+                Some(ToastAction::InvokeAction(toast.item.id, act.clone()))
+            } else if contains(toast.card_rect, p) {
+                Some(ToastAction::OpenCenter)
+            } else {
+                None
+            }
+        };
+        assert_eq!(hit(hit_close), Some(ToastAction::DismissToast(55)));
+        assert_eq!(
+            hit(hit_dismiss),
+            Some(ToastAction::InvokeAction(55, actions[0].clone()))
+        );
+        assert_eq!(hit(hit_card), Some(ToastAction::OpenCenter));
     }
 }

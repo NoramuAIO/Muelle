@@ -1,11 +1,15 @@
 //! UI Automation and Win32 bridge to Windows' native `ShellExperienceHost` /
 //! `ShellHost` toast banners and Notification Center actions.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicIsize, Ordering},
+    time::Duration,
+};
 
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE},
+        Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
             CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -13,18 +17,22 @@ use windows::{
         UI::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-                TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
-                UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_TextControlTypeId,
+                IUIAutomationLegacyIAccessiblePattern, TreeScope_Descendants,
+                UIA_ButtonControlTypeId, UIA_CalendarControlTypeId, UIA_ControlTypePropertyId,
+                UIA_InvokePatternId, UIA_LegacyIAccessiblePatternId, UIA_TextControlTypeId,
             },
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowRect,
-                GetWindowThreadProcessId, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-                SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+                EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowTextW,
+                GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+                ShowWindowAsync,
             },
         },
     },
     core::BOOL,
 };
+
+static CLIPPED_BANNER_HWND: AtomicIsize = AtomicIsize::new(0);
 
 use crate::notifications::{NotificationItem, ToastActionButton};
 
@@ -127,7 +135,71 @@ fn enum_shell_core_windows() -> Vec<HWND> {
     windows
 }
 
-fn inspect_core_window(uia: &IUIAutomation, hwnd: HWND) -> Option<ShellWindowInspect> {
+fn is_action_center_marker(auto_id: &str, class_name: &str) -> bool {
+    auto_id.starts_with("AC_NotificationCenter")
+        || auto_id.starts_with("NC_")
+        || auto_id.contains("ClearAll")
+        || auto_id.contains("DoNotDisturb")
+        || auto_id.contains("FocusAssist")
+        || auto_id.eq_ignore_ascii_case("ExpandButton")
+        || auto_id.eq_ignore_ascii_case("CollapseButton")
+        || auto_id.eq_ignore_ascii_case("ActionCenterPage")
+        || auto_id.eq_ignore_ascii_case("NotificationCenterView")
+        || class_name.contains("NotificationCenter")
+}
+
+fn is_quick_settings_marker(auto_id: &str, class_name: &str) -> bool {
+    auto_id.starts_with("QuickActions")
+        || auto_id.contains("VolumeSlider")
+        || auto_id.contains("BrightnessSlider")
+        || auto_id.contains("BatteryFlyout")
+        || class_name.contains("QuickActions")
+        || class_name.contains("ControlCenter")
+}
+
+fn is_toast_marker(auto_id: &str, class_name: &str, name: &str) -> bool {
+    if is_action_center_marker(auto_id, class_name) {
+        return false;
+    }
+    auto_id.eq_ignore_ascii_case("DismissButton")
+        || auto_id.eq_ignore_ascii_case("AC_ToastCenter_Toast_Dismiss")
+        || auto_id.contains("Toast")
+        || auto_id.contains("Dismiss")
+        || class_name.contains("Toast")
+        || name.contains("Toast")
+        || name.eq_ignore_ascii_case("Dismiss")
+        || name.eq_ignore_ascii_case("Close notification")
+        || name.eq_ignore_ascii_case("Bildirimi kapat")
+        || name.to_ascii_lowercase().contains("new notification")
+        || name.to_ascii_lowercase().contains("yeni bildirim")
+}
+
+fn text_matches_live_items(text: &str, live_items: &[NotificationItem]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() < 2 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    live_items.iter().any(|item| {
+        let title = item.title.trim();
+        let app = item.app_name.trim();
+        let title_hit = title.len() >= 3 && {
+            let tl = title.to_ascii_lowercase();
+            lower == tl || (tl.len() >= 5 && (lower.contains(&tl) || tl.contains(&lower)))
+        };
+        let app_hit = app.len() >= 3 && lower == app.to_ascii_lowercase();
+        let action_hit = item.actions.iter().any(|a| {
+            !a.content.trim().is_empty() && lower == a.content.trim().to_ascii_lowercase()
+        });
+        title_hit || app_hit || action_hit
+    })
+}
+
+fn inspect_core_window(
+    uia: &IUIAutomation,
+    hwnd: HWND,
+    live_items: &[NotificationItem],
+) -> Option<ShellWindowInspect> {
     let mut rect = RECT::default();
     // SAFETY: Queries current window bounding box.
     unsafe { GetWindowRect(hwnd, &mut rect).ok()? };
@@ -150,18 +222,39 @@ fn inspect_core_window(uia: &IUIAutomation, hwnd: HWND) -> Option<ShellWindowIns
             )
         });
 
+    let mut title_buf = [0u16; 96];
+    // SAFETY: Bounded stack buffer filled by Win32 GetWindowTextW.
+    let title_len = unsafe { GetWindowTextW(hwnd, &mut title_buf) }.max(0) as usize;
+    let win_title = String::from_utf16_lossy(&title_buf[..title_len.min(title_buf.len())]);
+
     // SAFETY: Read-only UIA queries against a validated CoreWindow HWND.
     unsafe {
         let root = uia.ElementFromHandle(hwnd).ok()?;
+        let root_id = root
+            .CurrentAutomationId()
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        let root_cls = root
+            .CurrentClassName()
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+        let root_name = root
+            .CurrentName()
+            .map(|b| b.to_string())
+            .unwrap_or_default();
+
+        let mut has_dismiss_button = false;
+        let mut has_toast_marker =
+            is_toast_marker(&root_id, &root_cls, &root_name) || is_toast_marker("", "", &win_title);
+        let mut has_action_center = is_action_center_marker(&root_id, &root_cls);
+        let mut has_quick_settings = is_quick_settings_marker(&root_id, &root_cls);
+
         let button_cond = uia
             .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_ButtonControlTypeId.0.into())
             .ok()?;
         let found = root.FindAll(TreeScope_Descendants, &button_cond).ok()?;
         let count = found.Length().ok()?.min(80);
         let mut buttons = Vec::with_capacity(count as usize);
-        let mut has_dismiss_button = false;
-        let mut has_action_center = false;
-        let mut has_quick_settings = false;
 
         for idx in 0..count {
             let Ok(el) = found.GetElement(idx) else {
@@ -171,23 +264,22 @@ fn inspect_core_window(uia: &IUIAutomation, hwnd: HWND) -> Option<ShellWindowIns
                 .CurrentAutomationId()
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            let cls = el
+                .CurrentClassName()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
             let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
             if auto_id.eq_ignore_ascii_case("DismissButton") {
                 has_dismiss_button = true;
             }
-            if auto_id.starts_with("AC_NotificationCenter")
-                || auto_id.contains("ClearAll")
-                || auto_id.contains("DoNotDisturb")
-                || auto_id.contains("FocusAssist")
-                || auto_id.eq_ignore_ascii_case("ExpandButton")
-                || auto_id.eq_ignore_ascii_case("CollapseButton")
+            if is_toast_marker(&auto_id, &cls, &name) || text_matches_live_items(&name, live_items)
             {
+                has_toast_marker = true;
+            }
+            if is_action_center_marker(&auto_id, &cls) {
                 has_action_center = true;
             }
-            if auto_id.starts_with("QuickActions")
-                || auto_id.contains("VolumeSlider")
-                || auto_id.contains("BrightnessSlider")
-            {
+            if is_quick_settings_marker(&auto_id, &cls) {
                 has_quick_settings = true;
             }
             buttons.push(UiaButtonEntry {
@@ -209,9 +301,36 @@ fn inspect_core_window(uia: &IUIAutomation, hwnd: HWND) -> Option<ShellWindowIns
         }
 
         let compact = width <= (mon_w * 2) / 3 && height <= (mon_h * 2) / 3;
+        if !has_action_center
+            && !has_quick_settings
+            && !has_dismiss_button
+            && !has_toast_marker
+            && compact
+            && !live_items.is_empty()
+            && let Ok(text_cond) = uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())
+            && let Ok(texts) = root.FindAll(TreeScope_Descendants, &text_cond)
+            && let Ok(tcount) = texts.Length()
+        {
+            for idx in 0..tcount.min(32) {
+                let Ok(el) = texts.GetElement(idx) else {
+                    continue;
+                };
+                let t = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                if text_matches_live_items(&t, live_items) {
+                    has_toast_marker = true;
+                    break;
+                }
+            }
+        }
+
         let kind = if has_action_center && !has_quick_settings {
             ShellWindowKind::ActionCenter
-        } else if !has_action_center && !has_quick_settings && has_dismiss_button && compact {
+        } else if !has_action_center
+            && !has_quick_settings
+            && compact
+            && (has_dismiss_button || has_toast_marker)
+        {
             ShellWindowKind::ToastBanner
         } else {
             ShellWindowKind::Other
@@ -235,54 +354,102 @@ fn with_uia<T>(f: impl FnOnce(&IUIAutomation) -> Option<T>) -> Option<T> {
 }
 
 fn invoke_element(element: &IUIAutomationElement) -> bool {
-    // SAFETY: Standard UIA pattern invocation on a button element.
+    // SAFETY: Standard UIA pattern invocation on a button element, with
+    // LegacyIAccessible fallback for WinUI templates omitting InvokePattern.
     unsafe {
-        element
+        if element
             .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
             .and_then(|pattern| pattern.Invoke())
+            .is_ok()
+        {
+            return true;
+        }
+        element
+            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                UIA_LegacyIAccessiblePatternId,
+            )
+            .and_then(|pattern| pattern.DoDefaultAction())
             .is_ok()
     }
 }
 
+pub(crate) fn restore_clipped_banner() {
+    let raw = CLIPPED_BANNER_HWND.swap(0, Ordering::AcqRel);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut _);
+    // SAFETY: Restores default full-window region only if the HWND is still live.
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool() {
+            let _ = SetWindowRgn(hwnd, None, true);
+        }
+    }
+}
+
+fn hide_toast_banner_offscreen(hwnd: HWND, virt_x: i32, virt_y: i32) -> bool {
+    let target_x = virt_x - 4000;
+    let target_y = virt_y - 4000;
+    // SAFETY: Moves ShellExperienceHost ToastBanner offscreen without altering Z-order or focus.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            target_x,
+            target_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+    let mut after = RECT::default();
+    // SAFETY: Verifies whether Windows honored the cross-band SetWindowPos.
+    if unsafe { GetWindowRect(hwnd, &mut after) }.is_ok() && after.right <= virt_x - 500 {
+        return true;
+    }
+    // Fallback when CoreWindow rejects or snaps back SetWindowPos: clip pixels visually
+    // to empty without calling SW_HIDE so UIA actions and alarm audio remain active.
+    // SAFETY: Transfers HRGN ownership to SetWindowRgn when non-zero; frees on error.
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if !rgn.is_invalid() {
+            if SetWindowRgn(hwnd, Some(rgn), true) != 0 {
+                CLIPPED_BANNER_HWND.store(hwnd.0 as isize, Ordering::Release);
+                return true;
+            }
+            let _ = DeleteObject(rgn.into());
+        }
+    }
+    false
+}
+
 /// Suppresses Windows' native duplicate `ToastCenter` popup when Muelle's custom
-/// toasts are active: closes normal popups via UIA `DismissButton`, and moves
-/// active alarm popups offscreen so their audio & UIA actions stay live.
-pub(crate) fn suppress_native_toast_banner(has_live_alarm: bool) -> bool {
+/// toasts are active: closes normal popups via UIA `DismissButton` (with offscreen
+/// fallback for Win11 unhovered templates), and hides active alarm popups offscreen
+/// so their audio and UIA actions stay live.
+pub(crate) fn suppress_native_toast_banner(
+    live_items: &[NotificationItem],
+    has_live_alarm: bool,
+) -> bool {
     with_uia(|uia| {
-        let windows = enum_shell_core_windows();
+        // SAFETY: Read-only virtual screen origin.
+        let (virt_x, virt_y) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+            )
+        };
         let mut acted = false;
         if has_live_alarm {
-            // SAFETY: Read-only virtual screen bounds.
-            let (virt_x, virt_y) = unsafe {
-                (
-                    GetSystemMetrics(SM_XVIRTUALSCREEN),
-                    GetSystemMetrics(SM_YVIRTUALSCREEN),
-                )
-            };
-            let target_x = virt_x - 4000;
-            let target_y = virt_y - 4000;
-            for hwnd in windows {
-                let Some(info) = inspect_core_window(uia, hwnd) else {
+            for hwnd in enum_shell_core_windows() {
+                let Some(info) = inspect_core_window(uia, hwnd, live_items) else {
                     continue;
                 };
                 if info.kind != ShellWindowKind::ToastBanner {
                     continue;
                 }
                 if info.rect.right > virt_x - 500 {
-                    // SAFETY: Moves ShellExperienceHost ToastBanner offscreen without altering Z-order or focus.
-                    let moved = unsafe {
-                        SetWindowPos(
-                            info.hwnd,
-                            None,
-                            target_x,
-                            target_y,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        )
-                        .is_ok()
-                    };
-                    if moved {
+                    if hide_toast_banner_offscreen(info.hwnd, virt_x, virt_y) {
                         acted = true;
                     }
                 } else {
@@ -292,30 +459,40 @@ pub(crate) fn suppress_native_toast_banner(has_live_alarm: bool) -> bool {
             return Some(acted);
         }
 
-        for _ in 0..6 {
+        restore_clipped_banner();
+        for _ in 0..4 {
             let mut round_acted = false;
             for hwnd in enum_shell_core_windows() {
-                let Some(info) = inspect_core_window(uia, hwnd) else {
+                let Some(info) = inspect_core_window(uia, hwnd, live_items) else {
                     continue;
                 };
                 if info.kind != ShellWindowKind::ToastBanner {
                     continue;
                 }
-                for btn in info
-                    .buttons
-                    .iter()
-                    .filter(|b| b.auto_id.eq_ignore_ascii_case("DismissButton"))
-                {
+                let mut dismissed = false;
+                for btn in info.buttons.iter().filter(|b| {
+                    b.auto_id.eq_ignore_ascii_case("DismissButton")
+                        || b.auto_id.contains("Toast_Dismiss")
+                        || b.auto_id.contains("Dismiss")
+                }) {
                     if invoke_element(&btn.element) {
+                        dismissed = true;
                         round_acted = true;
                         acted = true;
                     }
+                }
+                if !dismissed
+                    && info.rect.right > virt_x - 500
+                    && (hide_toast_banner_offscreen(info.hwnd, virt_x, virt_y)
+                        || unsafe { ShowWindowAsync(info.hwnd, SW_HIDE) }.as_bool())
+                {
+                    acted = true;
                 }
             }
             if !round_acted {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(20));
         }
         Some(acted)
     })
@@ -347,7 +524,7 @@ fn button_context_score(
         .to_ascii_lowercase();
 
     let mut current = element.clone();
-    for _depth in 0..5 {
+    for _depth in 0..10 {
         let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
             break;
         };
@@ -405,6 +582,22 @@ fn button_match_score(
         if name_trimmed.eq_ignore_ascii_case(target) {
             return 20;
         }
+        if btn.activation_type.eq_ignore_ascii_case("system") {
+            let args_lower = btn.arguments.to_ascii_lowercase();
+            let candidates: &[&str] = if args_lower.contains("dismiss") {
+                &["Dismiss", "Kapat", "Close", "Bildirimi kapat"]
+            } else if args_lower.contains("snooze") {
+                &["Snooze", "Ertele"]
+            } else {
+                &[]
+            };
+            if candidates
+                .iter()
+                .any(|c| name_trimmed.eq_ignore_ascii_case(c))
+            {
+                return 18;
+            }
+        }
         if name_trimmed
             .to_ascii_lowercase()
             .contains(&target.to_ascii_lowercase())
@@ -439,10 +632,11 @@ fn button_match_score(
 }
 
 fn try_invoke_in_open_windows(item: &NotificationItem, action: Option<&ToastActionButton>) -> bool {
+    let single = std::slice::from_ref(item);
     with_uia(|uia| {
         let mut best: Option<(i32, IUIAutomationElement)> = None;
         for hwnd in enum_shell_core_windows() {
-            let Some(info) = inspect_core_window(uia, hwnd) else {
+            let Some(info) = inspect_core_window(uia, hwnd, single) else {
                 continue;
             };
             if info.kind == ShellWindowKind::Other {
@@ -499,16 +693,8 @@ pub(crate) fn invoke_toast_action(
         return true;
     }
 
-    let is_foreground = action.is_some_and(|b| {
-        b.activation_type.is_empty() || b.activation_type.eq_ignore_ascii_case("foreground")
-    });
-    if is_foreground {
-        return open_toast_app(&item.app_id);
-    }
-
-    if item.is_alarm_like()
-        || action.is_some_and(|b| b.activation_type.eq_ignore_ascii_case("background"))
-    {
+    let needs_uia = item.is_alarm_like() || action.is_some();
+    if needs_uia {
         crate::launcher::open_notifications();
         let mut invoked = false;
         for _ in 0..12 {
@@ -520,8 +706,64 @@ pub(crate) fn invoke_toast_action(
             }
         }
         crate::launcher::dismiss_active_popup();
-        return invoked;
+        if invoked {
+            return true;
+        }
+    }
+
+    let is_foreground = action.is_some_and(|b| {
+        b.activation_type.is_empty() || b.activation_type.eq_ignore_ascii_case("foreground")
+    });
+    if is_foreground {
+        return open_toast_app(&item.app_id);
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_window_markers_distinguish_toast_from_action_center_and_quick_settings() {
+        assert!(is_action_center_marker("AC_NotificationCenter_Item", ""));
+        assert!(!is_toast_marker(
+            "AC_NotificationCenter_Item",
+            "",
+            "Clear all"
+        ));
+        assert!(is_quick_settings_marker("QuickActions_Toggle", ""));
+        assert!(is_toast_marker("FlexibleToastView", "", ""));
+        assert!(is_toast_marker("", "ToastContentView", ""));
+        assert!(is_toast_marker("AC_ToastCenter_Toast_Dismiss", "", ""));
+
+        let alarm = NotificationItem {
+            id: 1,
+            app_id: "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App".into(),
+            app_name: "Saat".into(),
+            title: "Süre doldu".into(),
+            body: "Zamanlayıcı (2)".into(),
+            arrival_unix: 1000,
+            image_path: None,
+            scenario: Some("alarm".into()),
+            actions: vec![ToastActionButton {
+                content: "Kapat".into(),
+                arguments: "?type=timer&id=2&action=dismiss".into(),
+                activation_type: "background".into(),
+            }],
+        };
+        assert!(text_matches_live_items(
+            "Süre doldu",
+            std::slice::from_ref(&alarm)
+        ));
+        assert!(text_matches_live_items(
+            "Kapat",
+            std::slice::from_ref(&alarm)
+        ));
+        assert!(!text_matches_live_items(
+            "Random Unrelated",
+            std::slice::from_ref(&alarm)
+        ));
+    }
 }

@@ -6,6 +6,7 @@
 //! a countdown Focus timer.
 
 use std::{
+    cell::Cell,
     sync::atomic::{AtomicIsize, Ordering},
     thread,
 };
@@ -62,7 +63,21 @@ pub(crate) const NOTIFS_READY: u32 = WM_APP + 121;
 pub(crate) const FOCUS_TIMER: usize = 21;
 
 pub(crate) const ACTION_CLOSE: isize = -1;
+const ACTION_CANCEL_PRESS: isize = -2;
 const ACTION_PRESS_FLAG: isize = -16;
+
+thread_local! {
+    static RELEASING_CAPTURE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn release_capture() {
+    RELEASING_CAPTURE.with(|flag| flag.set(true));
+    // SAFETY: Paired on UI thread so internal ReleaseCapture does not emit synthetic capture-loss cancel.
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    RELEASING_CAPTURE.with(|flag| flag.set(false));
+}
 
 const PANEL_WIDTH: f32 = 344.0;
 const PANEL_RADIUS: f32 = 18.0;
@@ -283,7 +298,7 @@ impl CenterLayout {
             // Header controls: DND button & Clear All pill on top right.
             let dnd_w = px(30.0);
             let dnd_h_btn = px(26.0);
-            let clear_w = px(68.0);
+            let clear_w = px(88.0);
             let clear_x = width_px - pad - clear_w;
             let dnd_x = clear_x - px(8.0) - dnd_w;
             let btn_y = (header_h - dnd_h_btn) / 2.0;
@@ -510,6 +525,25 @@ impl CenterLayout {
             }
         }
         None
+    }
+
+    /// Resolves press + release coordinates against panel bounds without dismissing on interior misses.
+    #[must_use]
+    pub fn resolve_release(
+        &self,
+        pressed: Option<CenterAction>,
+        pressed_empty: bool,
+        point: POINT,
+        scroll_offset: f32,
+        items: &[NotificationItem],
+    ) -> Option<CenterAction> {
+        let hit = self.hit(point, scroll_offset, items);
+        if let Some(action) = pressed {
+            return (hit == Some(action)).then_some(action);
+        }
+        let inside_panel = self.notif_panel.is_some_and(|r| contains(r, point))
+            || self.calendar_panel.is_some_and(|r| contains(r, point));
+        (pressed_empty && hit.is_none() && !inside_panel).then_some(CenterAction::DismissEmpty)
     }
 }
 
@@ -757,6 +791,11 @@ impl NotificationCenter {
         self.rebuild(gfx, state, timer)
     }
 
+    pub fn cancel_press(&mut self) {
+        self.pressed = None;
+        self.pressed_empty = false;
+    }
+
     pub fn handle_press(&mut self, point: POINT, state: &NotificationState) {
         let visible = self.visible_items(state);
         self.pressed = self.layout.hit(point, self.scroll_offset, &visible);
@@ -771,11 +810,8 @@ impl NotificationCenter {
         let empty = std::mem::take(&mut self.pressed_empty);
         let pressed = self.pressed.take();
         let visible = self.visible_items(state);
-        let hit = self.layout.hit(point, self.scroll_offset, &visible);
-        if let Some(action) = pressed {
-            return (hit == Some(action)).then_some(action);
-        }
-        (empty && hit.is_none()).then_some(CenterAction::DismissEmpty)
+        self.layout
+            .resolve_release(pressed, empty, point, self.scroll_offset, &visible)
     }
 
     fn build_visuals(
@@ -855,7 +891,7 @@ impl NotificationCenter {
                 14.5,
                 true,
                 ink,
-                (nw - 2.0 * pad - px(112.0)).max(60.0),
+                (nw - 2.0 * pad - px(134.0)).max(60.0),
             )?;
             add_sprite(
                 c,
@@ -1622,7 +1658,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return LRESULT(0);
         }
         WM_ACTIVATE if w.0 & 0xffff == WA_INACTIVE as usize => post(hwnd, ACTION_CLOSE),
-        WM_CAPTURECHANGED if l.0 != hwnd.0 as isize => post(hwnd, ACTION_CLOSE),
+        WM_CAPTURECHANGED => {
+            if l.0 != hwnd.0 as isize && !RELEASING_CAPTURE.with(Cell::get) {
+                post(hwnd, ACTION_CANCEL_PRESS);
+            }
+            return LRESULT(0);
+        }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             let mut rect = RECT::default();
             // SAFETY: Valid rect output on our live popup window.
@@ -1640,7 +1681,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_LBUTTONUP => {
             unsafe {
                 if GetCapture() == hwnd {
-                    let _ = ReleaseCapture();
+                    release_capture();
                 }
             }
             post(hwnd, l.0 as u32 as isize);
@@ -1675,6 +1716,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 pub(crate) fn decode_event(action: isize) -> DecodedEvent {
     if action == ACTION_CLOSE {
         DecodedEvent::Close
+    } else if action == ACTION_CANCEL_PRESS {
+        DecodedEvent::CancelPress
     } else if action <= ACTION_PRESS_FLAG {
         DecodedEvent::Press(unpack(-(action - ACTION_PRESS_FLAG)))
     } else if action >= 0x0FFF_0000 {
@@ -1688,6 +1731,7 @@ pub(crate) fn decode_event(action: isize) -> DecodedEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DecodedEvent {
     Close,
+    CancelPress,
     Press(POINT),
     Release(POINT),
     Scroll(i16),
@@ -1936,6 +1980,7 @@ mod tests {
         assert!(layout.calendar_panel.is_some());
 
         assert_eq!(decode_event(ACTION_CLOSE), DecodedEvent::Close);
+        assert_eq!(decode_event(ACTION_CANCEL_PRESS), DecodedEvent::CancelPress);
         assert_eq!(
             decode_event(0x1_0000_0000_isize + 120),
             DecodedEvent::Scroll(120)
@@ -1943,6 +1988,40 @@ mod tests {
         assert_eq!(
             decode_event(0x1_0000_0000_isize - 120),
             DecodedEvent::Scroll(-120)
+        );
+
+        let full = CenterLayout::compute(
+            test_screen(),
+            test_bar(),
+            1.0,
+            &CenterConfig::default(),
+            0,
+            false,
+            false,
+        );
+        let Some(cal) = full.calendar_panel else {
+            panic!("missing calendar panel");
+        };
+        let Some(notif) = full.notif_panel else {
+            panic!("missing notif panel");
+        };
+        // Clicking empty interior area of a card must not dismiss Notification Center.
+        let cal_interior = POINT {
+            x: (cal.left + cal.right) / 2,
+            y: (cal.top + cal.bottom) / 2,
+        };
+        assert_eq!(
+            full.resolve_release(None, true, cal_interior, 0.0, &[]),
+            None
+        );
+        // Clicking the transparent gap outside both cards may dismiss empty space.
+        let gap_pt = POINT {
+            x: (notif.left + notif.right) / 2,
+            y: notif.bottom + 2,
+        };
+        assert_eq!(
+            full.resolve_release(None, true, gap_pt, 0.0, &[]),
+            Some(CenterAction::DismissEmpty)
         );
     }
 

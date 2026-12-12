@@ -266,7 +266,7 @@ impl App {
         let key = Key {
             placement,
             screen: stage.key.screen,
-            look: stage.key.look,
+            style: stage.key.dock_style(),
             scale: stage.scale,
             revision: self
                 .weather
@@ -714,7 +714,7 @@ impl App {
             items,
             anchor,
             placement,
-            look: card.key.look,
+            look: card.key.style.look,
         })))
     }
     pub(super) fn weather_command(&mut self, command: u32) -> Result<Option<Outside>> {

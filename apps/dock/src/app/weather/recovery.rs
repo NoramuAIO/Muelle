@@ -143,7 +143,7 @@ mod tests {
                     standalone: false,
                 },
                 screen,
-                look,
+                style: crate::scene::DockStyle::from_look(look),
                 scale: 1.0,
                 revision: 0,
                 language: muelle_config::Language::Es,
